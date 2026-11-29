@@ -157,13 +157,6 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("not_set_up", printed)
 
-    def test_unbuilt_commands_fail_loudly(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for sub in ("setup", "login", "logout", "start", "stop", "reconnect"):
-                code, printed = self._run([sub], Path(tmp))
-                self.assertNotEqual(code, 0, sub)
-                self.assertIn("not available", printed, sub)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,28 @@
+# Example systemd user unit for the max-messenger sidecar. Adjust the two paths to your install:
+#   the plugin directory (WorkingDirectory) and the plugin data dir (`hermes max-messenger status`
+#   shows the setup; the data dir is <hermes home>/plugin-data/max-messenger).
+#
+#   cp contrib/max-messenger.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now max-messenger
+#   loginctl enable-linger "$USER"   # keep it running without an open login session
+#
+# With the unit, start and stop the sidecar with `systemctl --user`, not `hermes max-messenger
+# start|stop`. Before `login`, `logout` or `setup`: `systemctl --user stop max-messenger`.
+# Exit 75 (the lock is held by a sidecar that never became ready) is retried; a clean stop is not.
+
+[Unit]
+Description=MAX sidecar for Hermes (max-messenger plugin, unofficial)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.hermes/plugins/max-messenger
+ExecStart=%h/.hermes/plugin-data/max-messenger/venv/bin/python -m sidecar.main %h/.hermes/plugin-data/max-messenger
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

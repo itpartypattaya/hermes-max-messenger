@@ -25,8 +25,8 @@ def call(data_dir, op: str, args: dict, timeout: float) -> dict:
     return protocol.call(Path(data_dir) / SOCKET_NAME, op, args, timeout)
 
 
-def probe(data_dir: Path) -> dict:
-    """State of the sidecar as seen from this process: a dict with `status` and a `hint`."""
+def setup_state(data_dir: Path) -> dict:
+    """`{"status": "ok", "venv_python": Path}` or `not_set_up` / `setup_stale` with a `hint`."""
     try:
         setup = json.loads((data_dir / SETUP_FILE).read_text(encoding="utf-8"))
         python, venv_python = setup["python"], Path(setup["venv_python"])
@@ -40,6 +40,14 @@ def probe(data_dir: Path) -> dict:
         return {"status": "setup_stale",
                 "hint": "The sidecar venv was built by another Python or is gone. "
                         "Run `hermes max-messenger setup` again."}
+    return {"status": "ok", "venv_python": venv_python}
+
+
+def probe(data_dir: Path) -> dict:
+    """State of the sidecar as seen from this process: a dict with `status` and a `hint`."""
+    setup = setup_state(data_dir)
+    if setup["status"] != "ok":
+        return setup
     if not (data_dir / SOCKET_NAME).exists():
         return {"status": "sidecar_down", "hint": "Start it with `hermes max-messenger start`."}
     return {"status": "sidecar_incompatible",

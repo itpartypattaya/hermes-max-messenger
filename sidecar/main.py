@@ -10,7 +10,6 @@ Exit codes: 0 stopped or already running, 75 lock timeout (systemd retries), 1 o
 """
 import argparse
 import asyncio
-import functools
 import json
 import logging
 import os
@@ -52,13 +51,16 @@ def _expected_account(data_dir: Path):
 
 
 def make_dispatcher(data_dir: Path):
-    from .max_adapter import MaxAdapter  # PyMax lives only in the sidecar venv
-
     session_dir = data_dir / "session"
+
+    def adapter_factory(**callbacks):
+        from .max_adapter import MaxAdapter  # PyMax is imported only when a session is restored
+        return MaxAdapter(session_dir, **callbacks)
+
     recovered = journal.Journal(data_dir / "journal.jsonl").recover()
     if recovered:
         logger.warning("journal: %d sends closed after a restart", len(recovered))
-    conn = session.Connection(functools.partial(MaxAdapter, session_dir),
+    conn = session.Connection(adapter_factory,
                               session_file=session_dir / "session.db",
                               expected_account_id=_expected_account(data_dir))
     background = set()
@@ -74,6 +76,7 @@ def make_dispatcher(data_dir: Path):
 
     async def reconnect(args):
         spawn(conn.reconnect())  # the restore-only cycle may outlive the request deadline
+        await asyncio.sleep(0)  # let it begin, so the answer already says `reconnecting`
         return await status(args)
 
     async def close():

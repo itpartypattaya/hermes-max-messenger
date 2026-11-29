@@ -7,6 +7,7 @@ listen. A start that finds the lock held waits for the owner to answer `ping`
 SIGTERM / SIGINT stop it cleanly and remove the socket.
 """
 import asyncio
+import contextlib
 import fcntl
 import inspect
 import os
@@ -30,6 +31,22 @@ def _try_lock(fd) -> bool:
         return True
     except BlockingIOError:
         return False
+
+
+class Busy(Exception):
+    """The sidecar of this profile holds the lock (or another login / logout runs)."""
+
+
+@contextlib.contextmanager
+def hold_lock(data_dir):
+    """The sidecar lock without serving: `login` and `logout` must not run beside a live sidecar."""
+    fd = os.open(Path(data_dir) / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if not _try_lock(fd):
+            raise Busy()
+        yield
+    finally:
+        os.close(fd)
 
 
 def run(data_dir, make_dispatcher, *, ready_timeout: float = 10.0, poll: float = 0.05) -> str:
