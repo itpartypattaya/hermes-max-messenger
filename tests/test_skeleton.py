@@ -5,7 +5,7 @@ What a user needs from it before any MAX code exists:
 - every declared tool and hook is really registered (catalog CI checks the drift);
 - a tool never throws and never starts anything: it says what is missing
   (not set up, set up by another Python, sidecar not running);
-- nothing can be sent: the confirm hook blocks, the send tools refuse.
+- (the send path is covered in test_send_and_bridge.py).
 """
 import json
 import socket
@@ -23,6 +23,7 @@ tools = sys.modules[f"{plugin.__name__}.max_messenger.tools"]
 client = sys.modules[f"{plugin.__name__}.max_messenger.client"]
 hooks = sys.modules[f"{plugin.__name__}.max_messenger.hooks"]
 cli = sys.modules[f"{plugin.__name__}.max_messenger.cli"]
+Drafts = sys.modules[f"{plugin.__name__}.max_messenger.drafts"].Drafts
 
 ALL_TOOLS = ["max_me", "max_chats", "max_history", "max_send_draft", "max_send_confirm", "max_status"]
 ARGS = {
@@ -33,6 +34,14 @@ ARGS = {
     "max_send_confirm": {"draft_id": "d"},
     "max_status": {},
 }
+
+
+def _allowed_dm():
+    return {"platform": "telegram", "chat_type": "dm", "actor_id": "42", "session_key": "s1", "cron": ""}
+
+
+def _no_post(text):
+    raise AssertionError("a read tool posted into the chat")
 
 
 def _no_network(*args, **kwargs):
@@ -72,8 +81,9 @@ class ToolStateTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.tmp.name)
-        self.settings = FakeCtx({"send_enabled": True})
-        self.handlers = tools.make_handlers(lambda: self.data_dir, self.settings.get_config)
+        self.settings = FakeCtx({"send_enabled": True, "gateway_actor_ids": ["42"]})
+        self.handlers = tools.make_handlers(lambda: self.data_dir, self.settings.get_config,
+                                            drafts=Drafts(), post_message=_no_post, facts=_allowed_dm)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -125,31 +135,9 @@ class ToolStateTest(unittest.TestCase):
     def test_deleted_profile_is_reported_not_raised(self):
         def gone():
             raise FileNotFoundError("profile renamed")
-        handlers = tools.make_handlers(gone, self.settings.get_config)
+        handlers = tools.make_handlers(gone, self.settings.get_config,
+                                       drafts=Drafts(), post_message=_no_post, facts=_allowed_dm)
         self.assertEqual(json.loads(handlers["max_me"]({}))["status"], "profile_unavailable")
-
-
-class NoSendTest(unittest.TestCase):
-    def test_confirm_hook_blocks_whatever_the_settings(self):
-        verdict = hooks.pre_tool_call(tool_name="max_send_confirm", args={"draft_id": "d"}, task_id="t")
-        self.assertEqual(verdict["action"], "block")
-
-    def test_hook_ignores_other_tools(self):
-        for name in ("terminal", "max_me", "max_send_draft", "send_message"):
-            self.assertIsNone(hooks.pre_tool_call(tool_name=name, args={}, task_id="t"), name)
-
-    def test_send_tools_refuse_while_send_is_disabled(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            handlers = tools.make_handlers(lambda: Path(tmp), FakeCtx({}).get_config)
-            for name in ("max_send_draft", "max_send_confirm"):
-                self.assertEqual(json.loads(handlers[name](ARGS[name]))["status"], "send_disabled", name)
-
-    def test_send_tools_refuse_in_this_version_even_when_enabled(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            handlers = tools.make_handlers(lambda: Path(tmp), FakeCtx({"send_enabled": True}).get_config)
-            for name in ("max_send_draft", "max_send_confirm"):
-                result = json.loads(handlers[name](ARGS[name]))
-                self.assertEqual(result["status"], "send_unavailable", name)
 
 
 class CliTest(unittest.TestCase):

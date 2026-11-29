@@ -60,6 +60,9 @@ class FakeCtx:
     def register_skill(self, name, path, description="", frontmatter=None):
         self.skills[name] = Path(path)
 
+    def post_message(self, text):
+        raise AssertionError("register() must not post anything")
+
     def get_config(self, key, default=None):
         node = self.settings
         for part in key.split("."):
