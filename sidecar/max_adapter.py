@@ -1,0 +1,104 @@
+"""The only module that imports PyMax (2.5.0). Thin on purpose: it is checked live, not in unit tests.
+
+Contract with the core (`session.Connection`), see also `contract.py`:
+- `await connect()` restores the saved session only. No session or a refused token → `AuthRequired`;
+  PyMax never asks for a code or a QR (`relogin=False`, an AuthFlow that refuses).
+- `me() → {"id": int}`.
+- When the connection ends without our `close()` (server closed it, network error), the adapter
+  calls `on_disconnect()` once, in its own task. PyMax does not reconnect (`reconnect=False`):
+  the core does, restore-only, with its own pauses.
+- Incoming messages (`on_message`) and reading / sending are wired in plan steps 6, 7 and 9.
+"""
+import asyncio
+import logging
+from pathlib import Path
+
+from pymax import ExtraConfig, WebClient
+from pymax.exceptions import ApiError
+from pymax.protocol.enums import Opcode
+
+from .contract import AuthRequired
+
+log = logging.getLogger("max_messenger.sidecar.adapter")
+SESSION_NAME = "session.db"
+# What PyMax 2.5.0 itself treats as a revoked login token (`App._is_invalid_login_token_error`).
+_REVOKED = ("FAIL_LOGIN_TOKEN", "FAIL_LOGOUT_ALL")
+
+
+class _RestoreOnly:
+    """AuthFlow that never signs in: PyMax calls it only when there is no saved session."""
+
+    async def authenticate(self, app):
+        raise AuthRequired()
+
+
+def _is_revoked(exc) -> bool:
+    return (isinstance(exc, ApiError) and exc.opcode == Opcode.LOGIN
+            and any(code in (exc.error, exc.message) for code in _REVOKED))
+
+
+class MaxAdapter:
+    def __init__(self, session_dir, *, on_message=None, on_disconnect, connect_timeout=60.0):
+        self._session_dir = Path(session_dir)
+        self._on_disconnect = on_disconnect
+        self._connect_timeout = connect_timeout
+        self._client = None
+        self._task = None
+        self._closing = False
+        self._reported = False
+        self._background = set()
+
+    async def connect(self):
+        self._client = WebClient(
+            session_name=SESSION_NAME,
+            work_dir=str(self._session_dir),
+            extra_config=ExtraConfig(reconnect=False, relogin=False, telemetry=False, log_level="WARNING"),
+            auth_flow=_RestoreOnly(),
+        )
+        ready = asyncio.Event()
+
+        @self._client.on_start()
+        async def _started(*args):
+            ready.set()
+
+        self._task = asyncio.create_task(self._client.start())
+        waiter = asyncio.create_task(ready.wait())
+        try:
+            await asyncio.wait({self._task, waiter}, timeout=self._connect_timeout,
+                               return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiter.cancel()
+        if ready.is_set() and not self._task.done():
+            self._task.add_done_callback(self._ended)
+            return
+        if not self._task.done():
+            await self.close()
+            raise TimeoutError("restore took too long")
+        exc = None if self._task.cancelled() else self._task.exception()
+        self._closing = True
+        if isinstance(exc, AuthRequired) or _is_revoked(exc):
+            raise AuthRequired()
+        raise exc if exc is not None else ConnectionError("the connection ended during restore")
+
+    def me(self) -> dict:
+        me = self._client.me if self._client is not None else None
+        return {"id": me.contact.id} if me is not None else {}
+
+    def _ended(self, task):
+        if not task.cancelled() and task.exception() is not None:
+            log.warning("connection ended: %s", type(task.exception()).__name__)
+        if self._closing or self._reported:
+            return
+        self._reported = True
+        report = asyncio.get_running_loop().create_task(self._on_disconnect())
+        self._background.add(report)
+        report.add_done_callback(self._background.discard)
+
+    async def close(self):
+        self._closing = True
+        if self._client is not None:
+            await self._client.close()
+        if self._task is not None and not self._task.done():
+            done, _ = await asyncio.wait({self._task}, timeout=10)
+            if not done:
+                self._task.cancel()

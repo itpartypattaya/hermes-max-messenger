@@ -1,0 +1,107 @@
+"""Entry point of the sidecar: `<venv>/bin/python -m sidecar.main <data dir>` from the plugin dir.
+
+The data dir is the plugin's (`<hermes home>/plugin-data/max-messenger/`):
+- `session/session.db` (+ `-wal`, `-shm`): the PyMax session, made by `hermes max-messenger login`;
+- `account.json`: `{"account_id": ...}`, written by `login`; a restored session of another account
+  is refused;
+- `journal.jsonl`: the send journal; `sidecar.sock`, `sidecar.lock`.
+Everything is the owner's only: the dir 0700, files 0600 (PyMax does not set modes itself).
+Exit codes: 0 stopped or already running, 75 lock timeout (systemd retries), 1 other failure.
+"""
+import argparse
+import asyncio
+import functools
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+from . import journal, lifecycle, log, protocol, session
+
+logger = logging.getLogger("max_messenger.sidecar.main")
+
+
+PRIVATE_FILES = ("account.json", "journal.jsonl")
+
+
+def _tighten(data_dir: Path):
+    """Owner-only modes on the sidecar's own files; new ones get them from the umask.
+
+    Only these: the data dir also holds the venv, whose interpreter and scripts must stay executable.
+    """
+    os.chmod(data_dir, 0o700)
+    session_dir = data_dir / "session"
+    if session_dir.is_dir() and not session_dir.is_symlink():
+        os.chmod(session_dir, 0o700)
+        for path in session_dir.iterdir():
+            if path.is_file() and not path.is_symlink():
+                os.chmod(path, 0o600)
+    for name in PRIVATE_FILES:
+        path = data_dir / name
+        if path.is_file() and not path.is_symlink():
+            os.chmod(path, 0o600)
+
+
+def _expected_account(data_dir: Path):
+    try:
+        value = json.loads((data_dir / "account.json").read_text(encoding="utf-8"))["account_id"]
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return None
+    return value if type(value) is int else None  # noqa: E721
+
+
+def make_dispatcher(data_dir: Path):
+    from .max_adapter import MaxAdapter  # PyMax lives only in the sidecar venv
+
+    session_dir = data_dir / "session"
+    recovered = journal.Journal(data_dir / "journal.jsonl").recover()
+    if recovered:
+        logger.warning("journal: %d sends closed after a restart", len(recovered))
+    conn = session.Connection(functools.partial(MaxAdapter, session_dir),
+                              session_file=session_dir / "session.db",
+                              expected_account_id=_expected_account(data_dir))
+    background = set()
+
+    def spawn(coro):
+        task = asyncio.get_running_loop().create_task(coro)
+        background.add(task)
+        task.add_done_callback(background.discard)
+
+    async def status(args):
+        state = conn.status()
+        return {"status": state["state"], **state, "pid": os.getpid()}
+
+    async def reconnect(args):
+        spawn(conn.reconnect())  # the restore-only cycle may outlive the request deadline
+        return await status(args)
+
+    async def close():
+        for task in list(background):
+            task.cancel()
+        await conn.close()
+
+    spawn(conn.start())
+    return protocol.Dispatcher({"status": status, "reconnect": reconnect}, on_close=close)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m sidecar.main")
+    parser.add_argument("data_dir", type=Path)
+    parser.add_argument("--ready-timeout", type=float, default=10.0)
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    log.configure()
+    data_dir = args.data_dir.expanduser().resolve()
+    data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _tighten(data_dir)
+    try:
+        result = lifecycle.run(data_dir, lambda: make_dispatcher(data_dir), ready_timeout=args.ready_timeout)
+    except protocol.SocketPathTooLong:
+        result = "socket_path_too_long"
+    logger.info("result %s", result)
+    return lifecycle.exit_code(result)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

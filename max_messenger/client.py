@@ -1,4 +1,4 @@
-"""Where the sidecar lives and whether it can be used. No network and no IPC yet (plan step 4).
+"""Where the sidecar lives, whether it can be used, and the one way to talk to it.
 
 The plugin data dir (`<hermes home>/plugin-data/max-messenger/`) holds:
 - `setup.json`, written by `hermes max-messenger setup`: which Python built the venv and where the
@@ -6,15 +6,23 @@ The plugin data dir (`<hermes home>/plugin-data/max-messenger/`) holds:
 - `sidecar.sock`, the unix socket of the running sidecar.
 """
 import json
+import os  # noqa: F401 - the owner check in protocol.call uses os.getuid; tests patch it here
 import sys
 from pathlib import Path
 
+from ..sidecar import protocol
+
 SETUP_FILE = "setup.json"
-SOCKET_NAME = "sidecar.sock"
+SOCKET_NAME = protocol.SOCKET_NAME
 
 
 def current_python() -> str:
     return f"{sys.version_info[0]}.{sys.version_info[1]}"
+
+
+def call(data_dir, op: str, args: dict, timeout: float) -> dict:
+    """One request to the sidecar of this profile; never raises, never waits past `timeout`."""
+    return protocol.call(Path(data_dir) / SOCKET_NAME, op, args, timeout)
 
 
 def probe(data_dir: Path) -> dict:
