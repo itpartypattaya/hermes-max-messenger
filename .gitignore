@@ -1,0 +1,10 @@
+# Session journal of the pilot install: names and servers, not for a public repo.
+HANDOFF.md
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.session
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

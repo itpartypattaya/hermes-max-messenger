@@ -1,0 +1,38 @@
+"""Where the sidecar lives and whether it can be used. No network and no IPC yet (plan step 4).
+
+The plugin data dir (`<hermes home>/plugin-data/max-messenger/`) holds:
+- `setup.json`, written by `hermes max-messenger setup`: which Python built the venv and where the
+  venv interpreter is;
+- `sidecar.sock`, the unix socket of the running sidecar.
+"""
+import json
+import sys
+from pathlib import Path
+
+SETUP_FILE = "setup.json"
+SOCKET_NAME = "sidecar.sock"
+
+
+def current_python() -> str:
+    return f"{sys.version_info[0]}.{sys.version_info[1]}"
+
+
+def probe(data_dir: Path) -> dict:
+    """State of the sidecar as seen from this process: a dict with `status` and a `hint`."""
+    try:
+        setup = json.loads((data_dir / SETUP_FILE).read_text(encoding="utf-8"))
+        python, venv_python = setup["python"], Path(setup["venv_python"])
+    except FileNotFoundError:
+        return {"status": "not_set_up", "hint": "Run `hermes max-messenger setup` in a terminal."}
+    except (ValueError, KeyError, TypeError):
+        # Our own file, half-written (setup interrupted) or edited by hand: treat it as absent.
+        return {"status": "not_set_up",
+                "hint": "The setup record is damaged. Run `hermes max-messenger setup` again."}
+    if python != current_python() or not venv_python.exists():
+        return {"status": "setup_stale",
+                "hint": "The sidecar venv was built by another Python or is gone. "
+                        "Run `hermes max-messenger setup` again."}
+    if not (data_dir / SOCKET_NAME).exists():
+        return {"status": "sidecar_down", "hint": "Start it with `hermes max-messenger start`."}
+    return {"status": "sidecar_incompatible",
+            "hint": "This plugin version cannot talk to the sidecar yet. Update the plugin."}
