@@ -1,7 +1,8 @@
 """Tool handlers.
 
-0.2.0 is a probe build: the read tools still report the sidecar state, and the send tools run the
-whole confirmation path (gate, draft, preview in chat, human approval) but never send to MAX.
+The read tools ask the sidecar (gate first, then the setup check, then one call within its own
+deadline). The send tools still run the probe path of 0.2.0 (gate, draft, preview in chat, human
+approval) and never send to MAX; sending is plan step 7.
 """
 import json
 from pathlib import Path
@@ -11,7 +12,15 @@ from . import client, gate
 from .drafts import Drafts
 
 SEND_TOOLS = ("max_send_draft", "max_send_confirm")
-READ_TOOLS = ("max_me", "max_chats", "max_history", "max_status")
+# tool → (sidecar operation, the arguments it may pass on)
+READ_TOOLS = {
+    "max_me": ("me", ()),
+    "max_chats": ("chats", ("before_ms",)),
+    "max_history": ("history", ("chat_id", "before_ms")),
+    "max_status": ("status", ()),
+}
+CALL_TIMEOUT = 10.0  # the sidecar gives MAX 8 s per operation
+ENVELOPE = ("proto", "id")
 PREVIEW_LIMIT_UTF16 = 3000
 
 
@@ -33,16 +42,22 @@ def _ok(result) -> bool:
 def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
                   drafts: Drafts, post_message: Callable[[str], object],
                   facts: Callable[[], dict] = gate.session_facts,
-                  log: Callable[..., None] = lambda *a, **k: None) -> dict:
+                  log: Callable[..., None] = lambda *a, **k: None,
+                  call: Callable = client.call) -> dict:
     """Handlers keyed by tool name. `get_data_dir` resolves the per-profile data dir on each call."""
 
-    def state() -> dict:
+    def ask_sidecar(op: str, args: dict) -> dict:
         try:
-            return client.probe(get_data_dir())
+            data_dir = get_data_dir()
         except FileNotFoundError:
             # plugin_data_dir() raises it when the bound profile was deleted or renamed.
             return {"status": "profile_unavailable",
                     "hint": "The Hermes profile of this session no longer exists."}
+        setup = client.setup_state(data_dir)
+        if setup["status"] != "ok":
+            return setup
+        resp = call(data_dir, op, args, CALL_TIMEOUT)
+        return {k: v for k, v in resp.items() if k not in ENVELOPE}
 
     def refused(tool: str):
         current = facts()
@@ -54,9 +69,14 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         return current, None
 
     def read_tool_for(name):
+        op, allowed = READ_TOOLS[name]
+
         def read_tool(args: dict, **kwargs) -> str:
             _, refusal = refused(name)
-            return refusal or json.dumps(state())
+            if refusal:
+                return refusal
+            passed = {k: args[k] for k in allowed if isinstance(args, dict) and k in args}
+            return json.dumps(ask_sidecar(op, passed), ensure_ascii=False)
         return read_tool
 
     def send_draft(args: dict, **kwargs) -> str:

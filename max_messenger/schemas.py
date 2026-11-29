@@ -14,16 +14,24 @@ MAX_ME = {
 
 MAX_CHATS = {
     "name": "max_chats",
-    "description": "List chats of the connected MAX personal account: chat_id, type, title, last "
-                   "message time. One bounded request per call; `incomplete: true` means more chats "
-                   "exist than were returned." + _UNTRUSTED,
-    "parameters": {"type": "object", "properties": {}},
+    "description": "List chats of the connected MAX personal account, most recent first: chat_id, "
+                   "type, title (for a dialog: the other person's name), last message time, unread "
+                   "count. Up to about 48 KB per call. Older chats may exist: call again with "
+                   "`before_ms` = `next_before_ms`; an empty list means there are no more." + _UNTRUSTED,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "before_ms": {"type": "integer",
+                          "description": "List chats whose last message is older than this time (ms)."},
+        },
+    },
 }
 
 MAX_HISTORY = {
     "name": "max_history",
-    "description": "Read messages of one MAX chat, newest first, up to about 48 KB per call. Pass "
-                   "`before_ms` from the previous answer to read further back." + _UNTRUSTED,
+    "description": "Read messages of one MAX chat, newest first, up to about 48 KB per call. When "
+                   "`incomplete` is true, pass `before_ms` = `next_before_ms` to read further back. "
+                   "Attachments are listed by type only." + _UNTRUSTED,
     "parameters": {
         "type": "object",
         "properties": {

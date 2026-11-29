@@ -16,7 +16,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import journal, lifecycle, log, protocol, session
+from . import journal, lifecycle, log, protocol, read, session
 
 logger = logging.getLogger("max_messenger.sidecar.main")
 
@@ -79,13 +79,16 @@ def make_dispatcher(data_dir: Path):
         await asyncio.sleep(0)  # let it begin, so the answer already says `reconnecting`
         return await status(args)
 
+    reader = read.Reader(conn)
+
     async def close():
         for task in list(background):
             task.cancel()
         await conn.close()
 
     spawn(conn.start())
-    return protocol.Dispatcher({"status": status, "reconnect": reconnect}, on_close=close)
+    return protocol.Dispatcher({"status": status, "reconnect": reconnect, "me": reader.me,
+                                "chats": reader.chats, "history": reader.history}, on_close=close)
 
 
 def main(argv=None) -> int:

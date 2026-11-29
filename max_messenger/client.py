@@ -44,11 +44,9 @@ def setup_state(data_dir: Path) -> dict:
 
 
 def probe(data_dir: Path) -> dict:
-    """State of the sidecar as seen from this process: a dict with `status` and a `hint`."""
+    """State of the sidecar as seen from this process: a dict with `status` (and a `hint`)."""
     setup = setup_state(data_dir)
     if setup["status"] != "ok":
         return setup
-    if not (data_dir / SOCKET_NAME).exists():
-        return {"status": "sidecar_down", "hint": "Start it with `hermes max-messenger start`."}
-    return {"status": "sidecar_incompatible",
-            "hint": "This plugin version cannot talk to the sidecar yet. Update the plugin."}
+    resp = call(data_dir, "status", {}, timeout=2)
+    return {k: v for k, v in resp.items() if k in ("status", "hint")}

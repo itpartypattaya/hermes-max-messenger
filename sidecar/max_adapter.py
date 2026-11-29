@@ -3,11 +3,12 @@
 Contract with the core (`session.Connection`), see also `contract.py`:
 - `await connect()` restores the saved session only. No session or a refused token → `AuthRequired`;
   PyMax never asks for a code or a QR (`relogin=False`, an AuthFlow that refuses).
-- `me() → {"id": int}`.
+- `me() → model_dump()` of the own user (`id`, `names`, ...).
 - When the connection ends without our `close()` (server closed it, network error), the adapter
   calls `on_disconnect()` once, in its own task. PyMax does not reconnect (`reconnect=False`):
   the core does, restore-only, with its own pauses.
-- Incoming messages (`on_message`) and reading / sending are wired in plan steps 6, 7 and 9.
+- Reading (`fetch_chats`, `fetch_history`, `users`) returns `model_dump()` dicts; the core picks
+  the fields. Incoming messages (`on_message`) and sending are wired in plan steps 7 and 9.
 """
 import asyncio
 import logging
@@ -81,8 +82,20 @@ class MaxAdapter:
         raise exc if exc is not None else ConnectionError("the connection ended during restore")
 
     def me(self) -> dict:
+        """`model_dump()` of the account's own user (`id`, `names`, ...); the core picks fields."""
         me = self._client.me if self._client is not None else None
-        return {"id": me.contact.id} if me is not None else {}
+        return me.contact.model_dump() if me is not None else {}
+
+    # Reading. Plain `model_dump()` dicts: `sidecar/read.py` builds the whitelist of the answer.
+    async def fetch_chats(self, marker=None) -> list:
+        return [c.model_dump() for c in await self._client.fetch_chats(marker=marker)]
+
+    async def fetch_history(self, chat_id, from_time=None, backward=30) -> list:
+        messages = await self._client.fetch_history(chat_id, from_time=from_time, backward=backward)
+        return [m.model_dump() for m in messages]
+
+    async def users(self, ids) -> list:
+        return [u.model_dump() for u in await self._client.get_users(list(ids)) if u is not None]
 
     def _ended(self, task):
         if not task.cancelled() and task.exception() is not None:
