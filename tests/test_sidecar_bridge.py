@@ -128,6 +128,8 @@ class TelegramWire:
         self.calls = 0
         self.clients = []
         self.next_id = 7000
+        self.reactions = []        # {"chat_id", "message_id", "emoji"}
+        self.reaction_errors = []  # exceptions raised by the next set_reaction calls
 
 
 class FakeTelegram:
@@ -142,8 +144,15 @@ class FakeTelegram:
             raise self.wire.errors.pop(0)
         self.wire.next_id += 1
         self.wire.posts.append({"chat_id": chat_id, "thread_id": thread_id, "text": text,
-                                "message_id": self.wire.next_id, "token": self.token, "time": self.clock()})
+                                "message_id": self.wire.next_id, "token": self.token, "time": self.clock(),
+                                "reply_to": reply_to})
         return self.wire.next_id
+
+    async def set_reaction(self, chat_id, message_id, emoji):
+        await asyncio.sleep(0)
+        if self.wire.reaction_errors:
+            raise self.wire.reaction_errors.pop(0)
+        self.wire.reactions.append({"chat_id": chat_id, "message_id": message_id, "emoji": emoji})
 
     async def close(self):
         self.closed = True

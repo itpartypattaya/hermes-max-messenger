@@ -1,4 +1,4 @@
-"""Requirements for sending from the agent (plan step 7) and for the bridge hook (0.2.0).
+"""Requirements for sending from the agent (plan step 7) and the access gate (step 8).
 
 Sending (by the agent):
 - only an allowed person in a direct chat with the bot can send (who may read: `GateTest`);
@@ -12,10 +12,7 @@ Sending (by the agent):
 - when the sidecar's answer to a send is lost, the agent is told the outcome is unknown and not to
   send again.
 
-Bridge (no model):
-- a reply in the bridge topic to a bridge message never reaches the model, whoever wrote it and
-  even when the hook fails;
-- everything else in Hermes flows as usual.
+The bridge hook moved to `test_bridge_hook.py` (step 9, part two).
 
 The sidecar is the real one (`sidecar.send`, `protocol.Dispatcher`) called in process instead of
 over its socket; only MAX is fake (`_fake_max.py`).
@@ -533,43 +530,6 @@ class ConfirmTest(unittest.TestCase):
         h = Harness()
         for name in ("terminal", "max_me", "max_send_draft", "send_message"):
             self.assertIsNone(h.hooks["pre_tool_call"](tool_name=name, args={}, task_id="t"), name)
-
-
-def event(chat_id="-100", thread_id="5", user_id=OWNER, reply_to="900", text="ok"):
-    source = SimpleNamespace(chat_id=chat_id, thread_id=thread_id, user_id=user_id)
-    return SimpleNamespace(source=source, reply_to_message_id=reply_to, text=text, media_urls=[],
-                           reply_to_is_own_message=True, message_id="901")
-
-
-class BridgeTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.data_dir = Path(self.tmp.name)
-        (self.data_dir / hooks.BRIDGE_IDS_FILE).write_text(json.dumps({"message_ids": [900]}), encoding="utf-8")
-        bridge = {"enabled": True, "chat_id": "-100", "thread_id": "5", "allowed_user_ids": [OWNER]}
-        self.settings = FakeCtx({"bridge": bridge})
-        self.hook = hooks.make_hooks(lambda: self.data_dir, self.settings.get_config,
-                                     drafts=drafts_mod.Drafts())["pre_gateway_dispatch"]
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_reply_to_a_bridge_message_never_reaches_the_model(self):
-        self.assertEqual(self.hook(event=event())["action"], "skip")
-        self.assertEqual(self.hook(event=event(user_id="43"))["action"], "skip")
-
-    def test_everything_else_flows_as_usual(self):
-        for e in (event(chat_id="-200"), event(thread_id="6"), event(thread_id=None),
-                  event(reply_to=None), event(reply_to="899"), SimpleNamespace()):
-            self.assertIsNone(self.hook(event=e))
-
-    def test_disabled_bridge_takes_nothing(self):
-        self.settings.settings["bridge"]["enabled"] = False
-        self.assertIsNone(self.hook(event=event()))
-
-    def test_a_failure_inside_the_bridge_topic_still_keeps_the_reply_from_the_model(self):
-        (self.data_dir / hooks.BRIDGE_IDS_FILE).write_text('{"message_ids": [9', encoding="utf-8")
-        self.assertEqual(self.hook(event=event())["action"], "skip")
 
 
 if __name__ == "__main__":

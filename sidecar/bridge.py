@@ -1,4 +1,7 @@
-"""The bridge, MAX → one Telegram topic: incoming MAX messages are posted there by the bot of Hermes.
+"""The bridge between MAX and one Telegram topic, posted to by the bot of Hermes.
+
+MAX → topic: incoming MAX messages are posted there. Topic → MAX: a reply there to a bridge post
+goes back to MAX (`reply`, called by the plugin's dispatch hook).
 
 The plugin sends the settings and the bot token through `bridge_configure` (the gateway reads the
 token from Hermes secrets); the sidecar keeps the token in memory only, so after a restart the
@@ -23,6 +26,15 @@ first page of chats and, in each chat with something newer than it handled, the 
 messages. That is bounded on purpose: what lies outside it is not looked for, so the posts follow a
 note that messages may be missing.
 
+A reply in the topic (`reply`): the plugin's hook has checked who wrote it; here it is matched to
+its MAX message through `links`, written to the send journal as `accepted` (keyed by the Telegram
+message, so a second delivery sends nothing) and answered at once; it is sent afterwards, one at a
+time, through `send.deliver`, the same path as agent sends. The outcome goes on the person's reply:
+a reaction when MAX has the message as sent (a bot may react only with emoji of a fixed Bot API list,
+✅ is not among them), else a short answer (⚠️ / ❓ / ❌). Only text goes to MAX. The text of a reply
+lives in memory only; replies a crash cut are answered after the restart from the journal
+(`notices`), once the bridge has its token again.
+
 The log holds codes and counts only: no token, text, name or id of a person.
 """
 import asyncio
@@ -31,6 +43,7 @@ import time
 from collections import deque
 
 from .contract import TelegramError
+from .send import deliver
 from .text import cut_utf16, utf16_len, visible
 
 logger = logging.getLogger("max_messenger.sidecar.bridge")
@@ -50,6 +63,21 @@ GAP_NOTE = ("MAX: мост какое-то время не работал. Ни�
 SUMMARY = ("MAX: ещё {count} сообщ. не уместились в ветку (здесь не больше {per_minute} в минуту), "
            "прочитайте их в MAX. От: {who}.")
 NO_NAME = "без имени"
+SEND_TIMEOUT = 8.0
+SENT_REACTION = "👍"
+DO_NOT_REPEAT = " Не отправляйте повторно — посмотрите чат в MAX."
+ANSWERS = {
+    "sent_verified": "✅ Отправлено в MAX.",  # when the reaction could not be set
+    "sent_unverified": "⚠️ Ушло в MAX, но проверить не удалось." + DO_NOT_REPEAT,
+    "unknown": "❓ Неизвестно, дошло ли сообщение до MAX." + DO_NOT_REPEAT,
+}
+NOT_SENT = {  # failed_before_send, by reason
+    "max_refused": "❌ Не отправлено: MAX не принял сообщение.",
+    "not_text": "❌ Не отправлено: через мост в MAX уходит только текст.",
+    "max_unavailable": "❌ Не отправлено: MAX сейчас не подключён. Ответьте ещё раз позже.",
+    "restart": "❌ Не отправлено: мост перезапускался. Ответьте ещё раз.",
+}
+REPLY_FIELDS = ("tg_chat_id", "tg_message_id", "reply_to")
 
 
 def _int(value) -> bool:
@@ -87,10 +115,16 @@ def _parse(args):
 
 
 class Bridge:
-    def __init__(self, conn, links, *, telegram_factory, clock=time.time, sleep=asyncio.sleep,
-                 per_minute=PER_MINUTE, history=HISTORY, timeout=15.0):
+    def __init__(self, conn, links, *, telegram_factory, journal=None, notices=(), clock=time.time,
+                 sleep=asyncio.sleep, per_minute=PER_MINUTE, history=HISTORY, timeout=15.0):
         self._conn = conn
         self.links = links
+        self._journal = journal
+        # records of bridge replies a restart closed: answered once a Telegram client exists
+        self._notices = [r for r in notices if r and r.get("source") == "bridge"
+                         and _int(r.get("tg_chat_id")) and _int(r.get("tg_message_id"))]
+        self._replies = deque()  # {"key", "ids", "text", "reply_to"} to send, or {"report": record}
+        self._reply_task = None
         self._factory = telegram_factory
         self._clock, self._sleep = clock, sleep
         self._per_minute, self._history, self._timeout = per_minute, history, timeout
@@ -146,6 +180,10 @@ class Bridge:
         if not was_on:
             await self._catch_up()
         self._kick()
+        if self._notices:
+            self._replies.extend({"report": r} for r in self._notices)
+            self._notices = []
+            self._kick_replies()
         return {"ok": True, "status": "ok", "bridge": self.state()}
 
     async def _drop_client(self):
@@ -285,9 +323,12 @@ class Bridge:
             self._task = asyncio.get_running_loop().create_task(self._pump())
 
     async def idle(self):
-        """Wait until the queue is posted, or posting stopped (refused, no client)."""
-        while self._task is not None and not self._task.done():
-            await asyncio.shield(self._task)
+        """Wait until the queues are done, or posting stopped (refused, no client)."""
+        while True:
+            running = [t for t in (self._task, self._reply_task) if t is not None and not t.done()]
+            if not running:
+                return
+            await asyncio.shield(running[0])
 
     async def _post(self, text):
         """One attempt; the Telegram message id, or None after the pause the failure calls for."""
@@ -355,12 +396,96 @@ class Bridge:
             self.links.mark(*it["key"], it["time"])
         logger.info("bridge: %d messages went into a summary", len(messages))
 
-    async def close(self):
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
+    # -- replies from the topic ------------------------------------------------------------
+    async def reply(self, args):
+        """A reply in the topic, from the plugin's hook: `accepted` (sent afterwards) or why not."""
+        if (not isinstance(args, dict) or not all(_int(args.get(k)) for k in REPLY_FIELDS)
+                or not isinstance(args.get("text"), str) or type(args.get("media")) is not bool):
+            return {"ok": False, "status": "invalid_arguments",
+                    "hint": "tg_chat_id, tg_message_id, reply_to (integers), text (string), media (bool)."}
+        if not self._on():
+            return {"ok": False, "status": "bridge_not_ready",
+                    "hint": "The sidecar has no bridge settings yet; the plugin hands them over."}
+        tg_chat_id, tg_message_id = args["tg_chat_id"], args["tg_message_id"]
+        key = f"tg:{tg_chat_id}:{tg_message_id}"
+        if self._journal.last(key) is not None:
+            return {"ok": True, "status": "duplicate"}
+        target = self.links.lookup(tg_chat_id, args["reply_to"])
+        if target is None:
+            return {"ok": True, "status": "not_a_bridge_message"}
+        ids = {"source": "bridge", "chat_id": target["max_chat_id"], "tg_chat_id": tg_chat_id,
+               "tg_message_id": tg_message_id}
+        if args["media"] or not args["text"].strip():
+            return self._refuse(key, ids, "not_text")
+        if self._conn.adapter is None:
+            return self._refuse(key, ids, "max_unavailable")
+        self._journal.record(key, "accepted", **ids)
+        self._replies.append({"key": key, "ids": ids, "text": args["text"], "reply_to": target["max_message_id"]})
+        self._kick_replies()
+        return {"ok": True, "status": "accepted"}
+
+    def _refuse(self, key, ids, reason):
+        self._replies.append({"report": self._journal.record(key, "failed_before_send", reason=reason, **ids)})
+        self._kick_replies()
+        return {"ok": True, "status": "refused", "reason": reason}
+
+    def _kick_replies(self):
+        if self._replies and (self._reply_task is None or self._reply_task.done()):
+            self._reply_task = asyncio.get_running_loop().create_task(self._answer_replies())
+
+    async def _answer_replies(self):
+        while self._replies:
+            job = self._replies.popleft()
             try:
-                await self._task
-            except (asyncio.CancelledError, Exception):
-                pass
+                await self._report(job.get("report") or await self._send_reply(job))
+            except Exception as exc:  # the journal has the outcome; only the answer in the topic is lost
+                logger.warning("bridge: a reply was not answered (%s)", type(exc).__name__)
+
+    async def _send_reply(self, job):
+        key, ids = job["key"], job["ids"]
+        adapter = self._conn.adapter
+        if adapter is None:
+            return self._journal.record(key, "failed_before_send", reason="max_unavailable", **ids)
+        fields = {k: ids[k] for k in ("source", "tg_chat_id", "tg_message_id")}
+        await deliver(adapter, self._journal, key, chat_id=ids["chat_id"], text=job["text"],
+                      reply_to=job["reply_to"], canonical=adapter.canonical(job["text"]),
+                      account_id=self._conn.status()["account_id"], timeout=SEND_TIMEOUT, fields=fields,
+                      label="bridge reply")
+        record = self._journal.last(key)
+        logger.info("bridge: a reply went to MAX (%s)", record["state"])
+        return record
+
+    @staticmethod
+    def _why(exc):
+        return getattr(exc, "status", None) or type(exc).__name__
+
+    async def _report(self, record):
+        """The outcome on the person's reply: a reaction when sent, else a short answer to it."""
+        if not self._on():
+            logger.info("bridge: an outcome was not shown (bridge off)")
+            return
+        chat_id, message_id, state = record["tg_chat_id"], record["tg_message_id"], record["state"]
+        if state == "sent_verified":
+            try:
+                await asyncio.wait_for(self._client.set_reaction(chat_id, message_id, SENT_REACTION),
+                                       timeout=self._timeout)
+                return
+            except Exception as exc:  # reactions off in the chat, or Telegram away: say it in words
+                logger.warning("bridge: reaction failed (%s)", self._why(exc))
+        text = ANSWERS.get(state) or NOT_SENT.get(record.get("reason"), NOT_SENT["max_refused"])
+        try:
+            await asyncio.wait_for(self._client.send_message(chat_id, text, thread_id=self._settings["thread_id"],
+                                                             reply_to=message_id), timeout=self._timeout)
+        except Exception as exc:
+            logger.warning("bridge: an outcome was not posted (%s)", self._why(exc))
+
+    async def close(self):
+        for task in (self._task, self._reply_task):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
         await self._drop_client()
         self.links.close()

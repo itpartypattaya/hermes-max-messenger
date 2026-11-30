@@ -71,7 +71,8 @@ def make_dispatcher(data_dir: Path):
                               expected_account_id=_expected_account(data_dir),
                               on_message=lambda message: incoming.on_message(message),
                               on_ready=lambda: incoming.on_ready())
-    incoming = bridge.Bridge(conn, links.Links(data_dir / "bridge.db"), telegram_factory=telegram_factory)
+    incoming = bridge.Bridge(conn, links.Links(data_dir / "bridge.db"), telegram_factory=telegram_factory,
+                             journal=sends, notices=[sends.last(key) for key in recovered])
     background = set()
 
     def spawn(coro):
@@ -101,7 +102,8 @@ def make_dispatcher(data_dir: Path):
     return protocol.Dispatcher({"status": status, "reconnect": reconnect, "me": reader.me,
                                 "chats": reader.chats, "history": reader.history,
                                 "prepare": sender.prepare, "send": sender.send, "cancel": sender.cancel,
-                                "outcome": sender.outcome, "bridge_configure": incoming.configure},
+                                "outcome": sender.outcome, "bridge_configure": incoming.configure,
+                                "bridge_reply": incoming.reply},
                               on_close=close)
 
 

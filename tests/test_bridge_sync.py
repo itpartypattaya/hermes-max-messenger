@@ -9,7 +9,6 @@ What a person relies on:
   settings over again, at most every ten minutes, and the hourly idle task does it too; handing over
   never holds the message or the tool and never raises.
 """
-import json
 import sys
 import tempfile
 import time
@@ -18,11 +17,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _helpers import FakeCtx, load_plugin, plugin_module
+from _helpers import FakeCtx, load_plugin, plugin_module, sidecar_module
 
 bridge = plugin_module("bridge")
 hooks_mod = plugin_module("hooks")
 drafts_mod = plugin_module("drafts")
+links_mod = sidecar_module("links")
 
 TOKEN = "123456:SECRET-BOT-TOKEN"
 TG_CHAT, TG_THREAD = -1001234567890, 42
@@ -117,6 +117,17 @@ class SyncTest(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(len(calls.made), 2)
 
+    def test_a_forced_kick_hands_over_at_once(self):
+        """A sidecar that says it has no bridge settings (it restarted) gets them without the wait."""
+        calls, clock = Calls(), Clock()
+        spawned = []
+        sync = make_sync(calls=calls, clock=clock, spawn=lambda fn: spawned.append(fn) or fn())
+        sync.kick()
+        clock.t += 5
+        sync.kick()
+        sync.kick(force=True)
+        self.assertEqual(len(calls.made), 2)
+
     def test_a_kick_never_raises(self):
         def broken(key, default=None):
             raise RuntimeError("config")
@@ -160,16 +171,18 @@ class DispatchHookTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.tmp.name)
-        # 7001 is a known bridge message (the 0.2.0 list; part two of step 9 replaces it with links)
-        (self.data_dir / hooks_mod.BRIDGE_IDS_FILE).write_text(json.dumps({"message_ids": ["7001"]}),
-                                                              encoding="utf-8")
+        # 7001 is a known bridge post
+        links = links_mod.Links(self.data_dir / "bridge.db")
+        links.mark(11, 77, 1_700_000_000_000, tg_chat_id=TG_CHAT, tg_message_id=7001)
+        links.close()
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def make_hook(self, get_config, sync=None):
         return hooks_mod.make_hooks(lambda: self.data_dir, get_config, drafts=drafts_mod.Drafts(),
-                                    sync=sync)["pre_gateway_dispatch"]
+                                    sync=sync, call=lambda *a: {"ok": True, "status": "accepted"},
+                                    notify=lambda *a: None)["pre_gateway_dispatch"]
 
     @staticmethod
     def event(chat_id=TG_CHAT, thread_id=TG_THREAD, reply_to="7001", user_id="100200300"):

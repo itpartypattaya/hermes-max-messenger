@@ -142,5 +142,40 @@ class BridgeRedactionTest(unittest.TestCase):
             self.assertNotIn(secret, written)
 
 
+    def test_a_failing_reply_to_max_leaves_no_text_in_the_log_or_the_journal(self):
+        from test_sidecar_replies import DM, MAX_MESSAGE, POST, REPLY, MaxFake
+        from test_sidecar_bridge import FakeTelegram, TelegramWire, settings, TG_CHAT
+        bridge = sidecar_module("bridge")
+        links = sidecar_module("links")
+        wire = TelegramWire()
+        path = Path(self.tmp.name) / "journal.jsonl"
+
+        async def go():
+            for error in (ConnectionError(f"lost {TEXT}"), send_mod_not_sent(f"refused {TEXT}")):
+                fake = MaxFake()
+                fake.send_error = error
+                db = links.Links(Path(self.tmp.name) / "bridge.db")
+                db.mark(DM, MAX_MESSAGE, 1_700_000_000_000, tg_chat_id=TG_CHAT, tg_message_id=POST)
+                b = bridge.Bridge(FakeConnection(fake), db, journal=journal_mod.Journal(path),
+                                  telegram_factory=lambda token: FakeTelegram(token, wire, lambda: 0))
+                await b.configure(settings())
+                await b.reply({"tg_chat_id": TG_CHAT, "tg_message_id": REPLY + len(wire.posts), "reply_to": POST,
+                               "text": TEXT, "media": False})
+                await b.idle()
+                await b.close()
+
+        asyncio.run(go())
+        self.assertEqual(len(wire.posts), 2, "both failures are answered in the topic")
+        written = {"log": self.stream.getvalue(), "journal": path.read_text(encoding="utf-8")}
+        self.assertIn("bridge", written["log"])
+        for where, text in written.items():
+            for secret in SECRETS + ("Позвони", "SECRET-BOT-TOKEN"):
+                self.assertNotIn(secret, text, where)
+
+
+def send_mod_not_sent(text):
+    return sidecar_module("contract").NotSent(text)
+
+
 if __name__ == "__main__":
     unittest.main()

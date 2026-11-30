@@ -20,6 +20,11 @@ def message_payload(chat_id: int, text: str, thread_id=None, reply_to=None) -> d
     return body
 
 
+def reaction_payload(chat_id: int, message_id: int, emoji: str) -> dict:
+    """`setMessageReaction` body: one plain emoji (a bot may use only those of the Bot API list)."""
+    return {"chat_id": chat_id, "message_id": message_id, "reaction": [{"type": "emoji", "emoji": emoji}]}
+
+
 def error_from(status, body) -> TelegramError:
     """The error of a failed call: the HTTP code and `parameters.retry_after` of a 429."""
     retry_after = None
@@ -59,6 +64,9 @@ class Telegram:
         if type(message_id) is not int:  # noqa: E721
             raise TelegramError(200)
         return message_id
+
+    async def set_reaction(self, chat_id: int, message_id: int, emoji: str):
+        await self._call("setMessageReaction", reaction_payload(chat_id, message_id, emoji))
 
     async def close(self):
         if self._session is not None:

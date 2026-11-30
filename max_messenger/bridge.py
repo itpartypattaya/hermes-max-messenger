@@ -20,7 +20,7 @@ TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
 logger = logging.getLogger("max_messenger.bridge")
 
 
-def _number(value):
+def number(value):
     """A Telegram or MAX id from the settings: an integer, or its digits (with a minus) as a string."""
     if type(value) is int:  # noqa: E721 - bool is not an id
         return value
@@ -36,17 +36,17 @@ def settings(get_config) -> dict:
     """The bridge settings as the hook and the sidecar use them; `enabled` is False unless they hold."""
     node = get_config("bridge", default={})
     node = node if isinstance(node, dict) else {}
-    chat_id = _number(node.get("chat_id"))
+    chat_id = number(node.get("chat_id"))
     raw_thread = node.get("thread_id")
-    thread_id = None if raw_thread in (None, "") else _number(raw_thread)
-    groups = sorted({g for g in (_number(x) for x in gate.ids(node.get("group_ids", []))) if g is not None})
+    thread_id = None if raw_thread in (None, "") else number(raw_thread)
+    groups = sorted({g for g in (number(x) for x in gate.ids(node.get("group_ids", []))) if g is not None})
     enabled = (node.get("enabled") is True and chat_id is not None
                and (raw_thread in (None, "") or thread_id is not None))
     return {"enabled": enabled, "chat_id": chat_id, "thread_id": thread_id, "group_ids": groups,
             "allowed_user_ids": gate.ids(node.get("allowed_user_ids", []))}
 
 
-def _hermes_secret(name):
+def hermes_secret(name):
     try:
         from agent.secret_scope import get_secret
     except ImportError:  # outside Hermes
@@ -59,7 +59,7 @@ def _thread(fn):
 
 
 class Sync:
-    def __init__(self, get_data_dir: Callable, get_config: Callable, *, get_secret=_hermes_secret,
+    def __init__(self, get_data_dir: Callable, get_config: Callable, *, get_secret=hermes_secret,
                  call=client.call, clock=time.monotonic, spawn=None, log=lambda *a, **k: None):
         self._get_data_dir, self._get_config = get_data_dir, get_config
         self._get_secret, self._call = get_secret, call
@@ -96,12 +96,13 @@ class Sync:
             logger.warning("max-messenger bridge sync failed: %s", type(exc).__name__)
             return "error"
 
-    def kick(self):
-        """From a hook or a tool: at most every `EVERY` seconds, in a thread. Never raises."""
+    def kick(self, force=False):
+        """From a hook or a tool: at most every `EVERY` seconds (`force`: now, for a sidecar that
+        said it has no settings), in a thread. Never raises."""
         try:
             with self._lock:
                 now = self._clock()
-                if self._last is not None and now - self._last < EVERY:
+                if not force and self._last is not None and now - self._last < EVERY:
                     return
                 self._last = now
             args, why = self._request()  # the secret scope is the caller's: read it here

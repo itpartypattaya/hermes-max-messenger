@@ -7,6 +7,9 @@
 - `state`: when the bridge was turned on for its topic (`enabled_at`, MAX milliseconds), so turning
   it on does not post the archive.
 Ids and times only: no text, no names.
+
+The bridge hook in the gateway reads the same file with `find()`: a short lookup that never creates
+the database and never writes to it.
 """
 import os
 import sqlite3
@@ -14,6 +17,28 @@ import time
 from pathlib import Path
 
 KEEP_SECONDS = 90 * 24 * 3600
+_LOOKUP = ("SELECT max_chat_id, max_message_id FROM seen WHERE tg_chat_id = ? AND tg_message_id = ? "
+           "AND created >= ?")
+
+
+def _lookup(db, tg_chat_id, tg_message_id, now):
+    row = db.execute(_LOOKUP, (tg_chat_id, tg_message_id, now - KEEP_SECONDS)).fetchone()
+    return {"max_chat_id": row[0], "max_message_id": row[1]} if row else None
+
+
+def find(path, tg_chat_id: int, tg_message_id: int, *, timeout: float = 0.5):
+    """The MAX message a Telegram post of the bridge stands for, or None. No database yet: None.
+
+    Raises `sqlite3.Error` when the file cannot be read: the caller decides what that means.
+    """
+    path = Path(path)
+    if not path.exists():
+        return None
+    db = sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=timeout)
+    try:
+        return _lookup(db, tg_chat_id, tg_message_id, time.time())
+    finally:
+        db.close()
 
 
 class Links:
@@ -47,10 +72,7 @@ class Links:
                          (max_chat_id, max_message_id, time_ms, tg_chat_id, tg_message_id, self._clock()))
 
     def lookup(self, tg_chat_id: int, tg_message_id: int):
-        row = self._db.execute("SELECT max_chat_id, max_message_id FROM seen WHERE tg_chat_id = ? "
-                               "AND tg_message_id = ? AND created >= ?",
-                               (tg_chat_id, tg_message_id, self._clock() - KEEP_SECONDS)).fetchone()
-        return {"max_chat_id": row[0], "max_message_id": row[1]} if row else None
+        return _lookup(self._db, tg_chat_id, tg_message_id, self._clock())
 
     def get(self, key: str):
         row = self._db.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()

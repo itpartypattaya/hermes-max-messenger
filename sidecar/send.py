@@ -5,9 +5,9 @@ and to the current connection generation; a restart or a reconnect leaves nothin
 It keeps the original text: PyMax formats markdown inside `send_message`, so the text is handed
 over as the person saw it; `canonical(text)` (PyMax `format_markdown`) is kept for the check.
 
-Order of a send: journal `started` (on disk) → `send_message` → journal `sent` with the MAX id →
-read the message back → `sent_verified` when sender, chat, id, text, formatting and the reply link
-match, else `sent_unverified`. An exception without an id is `unknown`: MAX may have the message,
+Order of a send (`deliver`, shared with bridge replies): journal `started` (on disk) →
+`send_message` → journal `sent` with the MAX id → read the message back → `sent_verified` when
+sender, chat, id, text, formatting and the reply link match, else `sent_unverified`. An exception without an id is `unknown`: MAX may have the message,
 so it is never sent again. `NotSent` (MAX answered with an error) is `failed_before_send`.
 """
 import asyncio
@@ -89,6 +89,62 @@ def _elements(items) -> list:
         start = e.get("from_") if e.get("from_") is not None else e.get("from")
         out.append((str(_code(e.get("type"))), start, e.get("length"), attributes.get("url")))
     return sorted(out, key=repr)
+
+
+async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, account_id, timeout,
+                  fields, track=lambda state, message_id: None, label=None):
+    """Send one message at most once and check it; the final state and the MAX message id.
+
+    Used by agent sends (`Sender`) and bridge replies. Every state is on disk before the next step;
+    `fields` go into each journal record (the source, Telegram ids); `track(state, id)` follows them.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    label = label or key[:6]
+
+    def step(state, message_id=None, **extra):
+        ids = {"max_message_id": message_id} if message_id is not None else {}
+        journal.record(key, state, chat_id=chat_id, **fields, **ids, **extra)
+        track(state, message_id)
+        return state, message_id
+
+    step("started")
+    try:
+        sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to), timeout=timeout)
+    except NotSent:
+        return step("failed_before_send", reason="max_refused")
+    except Exception as exc:  # timeout, lost connection, a response PyMax could not read
+        logger.warning("send %s: outcome unknown (%s)", label, type(exc).__name__)
+        return step("unknown", reason="timeout" if isinstance(exc, asyncio.TimeoutError) else "error")
+    message_id = (sent or {}).get("id")
+    if not _int(message_id):
+        return step("unknown", reason="no_id")
+    step("sent", message_id)
+    try:
+        back = await asyncio.wait_for(adapter.get_message(chat_id, message_id),
+                                      timeout=max(deadline - loop.time(), 0.01))
+    except Exception as exc:  # the message is in MAX; only the check could not be made
+        logger.warning("send %s: read back failed (%s)", label, type(exc).__name__)
+        back = None
+    if _matches(back, chat_id=chat_id, reply_to=reply_to, canonical=canonical, account_id=account_id,
+                message_id=message_id):
+        return step("sent_verified", message_id)
+    return step("sent_unverified", message_id, reason="mismatch" if back else "not_read_back")
+
+
+def _matches(back, *, chat_id, reply_to, canonical, account_id, message_id) -> bool:
+    if not back:
+        return False
+    text, elements = canonical
+    link = back.get("link") or {}
+    quoted = link.get("message") if isinstance(link.get("message"), dict) else {}
+    if reply_to is None:
+        reply_ok = _code(link.get("type")) != "REPLY"
+    else:
+        reply_ok = _code(link.get("type")) == "REPLY" and quoted.get("id") == reply_to
+    return (back.get("id") == message_id and back.get("sender") == account_id
+            and back.get("chat_id") == chat_id and (back.get("text") or "") == text
+            and _elements(back.get("elements")) == _elements(elements) and reply_ok)
 
 
 @dataclass
@@ -258,54 +314,18 @@ class Sender:
         return await self._send(adapter, draft)
 
     async def _send(self, adapter, draft):
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._timeout
         # No await from the state check in `send` to here: a parallel call already sees `started`.
-        self._journal.record(draft.draft_id, "started", chat_id=draft.chat_id, source="tool")
-        draft.state = "started"
-        try:
-            sent = await asyncio.wait_for(adapter.send_message(draft.chat_id, draft.text, draft.reply_to),
-                                          timeout=self._timeout)
-        except NotSent:
-            self._finish(draft, "failed_before_send", reason="max_refused")
-            return self._answer(draft)
-        except Exception as exc:  # timeout, lost connection, a response PyMax could not read
-            logger.warning("send %s: outcome unknown (%s)", draft.draft_id[:6], type(exc).__name__)
-            self._finish(draft, "unknown", reason="timeout" if isinstance(exc, asyncio.TimeoutError) else "error")
-            return self._answer(draft)
-        message_id = (sent or {}).get("id")
-        if not _int(message_id):
-            self._finish(draft, "unknown", reason="no_id")
-            return self._answer(draft)
-        draft.message_id = message_id
-        self._journal.record(draft.draft_id, "sent", chat_id=draft.chat_id, max_message_id=message_id,
-                             source="tool")
-        draft.state = "sent"
-        try:
-            back = await asyncio.wait_for(adapter.get_message(draft.chat_id, message_id),
-                                          timeout=max(deadline - loop.time(), 0.01))
-        except Exception as exc:  # the message is in MAX; only the check could not be made
-            logger.warning("send %s: read back failed (%s)", draft.draft_id[:6], type(exc).__name__)
-            back = None
-        verified = self._matches(back, draft, message_id)
-        self._finish(draft, "sent_verified" if verified else "sent_unverified", max_message_id=message_id,
-                     **({} if verified else {"reason": "mismatch" if back else "not_read_back"}))
-        return self._answer(draft)
+        def track(state, message_id):
+            draft.state = state
+            if message_id is not None:
+                draft.message_id = message_id
+            if state not in ("started", "sent"):
+                draft.finished = self._clock()
 
-    @staticmethod
-    def _matches(back, draft, message_id) -> bool:
-        if not back:
-            return False
-        text, elements = draft.canonical
-        link = back.get("link") or {}
-        quoted = link.get("message") if isinstance(link.get("message"), dict) else {}
-        if draft.reply_to is None:
-            reply_ok = _code(link.get("type")) != "REPLY"
-        else:
-            reply_ok = _code(link.get("type")) == "REPLY" and quoted.get("id") == draft.reply_to
-        return (back.get("id") == message_id and back.get("sender") == draft.account_id
-                and back.get("chat_id") == draft.chat_id and (back.get("text") or "") == text
-                and _elements(back.get("elements")) == _elements(elements) and reply_ok)
+        await deliver(adapter, self._journal, draft.draft_id, chat_id=draft.chat_id, text=draft.text,
+                      reply_to=draft.reply_to, canonical=draft.canonical, account_id=draft.account_id,
+                      timeout=self._timeout, fields={"source": "tool"}, track=track)
+        return self._answer(draft)
 
     async def outcome(self, args):
         draft_id = args.get("draft_id")
