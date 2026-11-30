@@ -34,10 +34,10 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
         if tool_name != "max_send_confirm":
             return None
         current = facts()
-        reason = gate.refusal(current, get_config)
+        reason = gate.refusal(current, get_config, sending=True)
         if reason:
             return {"action": "block", "message": f"MAX: not allowed here ({reason})."}
-        if not get_config("send_enabled", default=False):
+        if not gate.switch(get_config, "send_enabled"):
             return {"action": "block", "message": "MAX: sending is off in the plugin settings."}
         draft_id = (args or {}).get("draft_id")
         draft = drafts.pending(draft_id, current["session_key"]) if isinstance(draft_id, str) else None

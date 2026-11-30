@@ -1,7 +1,7 @@
 """Requirements for sending from the agent (plan step 7) and for the bridge hook (0.2.0).
 
 Sending (by the agent):
-- only an allowed person in a direct chat with the bot gets the max_* tools at all;
+- only an allowed person in a direct chat with the bot can send (who may read: `GateTest`);
 - before anything can be confirmed, the chat shows a preview in Russian: the draft number, where
   the text goes (a person's name, the chat type and id), what it answers, and the exact text; a
   name chosen by the other person cannot forge lines of the preview or of the confirmation card;
@@ -22,12 +22,15 @@ over its socket; only MAX is fake (`_fake_max.py`).
 """
 import asyncio
 import json
+import os
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from _fake_max import ME, PEER, FakeConnection, FakeMax, user
 from _helpers import FakeCtx, load_plugin, plugin_module, sidecar_module
@@ -52,7 +55,7 @@ def tearDownModule():
     _TMP.cleanup()
 
 
-DM = {"platform": "telegram", "chat_type": "dm", "actor_id": OWNER, "session_key": "s1", "cron": ""}
+DM = {"platform": "telegram", "chat_type": "dm", "actor_id": OWNER, "session_key": "s1", "cron": "", "source": ""}
 
 
 class Clock:
@@ -126,14 +129,31 @@ class Harness:
         return out
 
 
+def local(source, **extra):
+    """A turn of a local session (CLI, TUI, Desktop, ACP...) as the gateway binds it: no messaging
+    platform, the session's creation label in its policy."""
+    return {"platform": "", "chat_type": "", "actor_id": "", "session_key": "agent:main:local:9",
+            "cron": "", "source": source, **extra}
+
+
 class GateTest(unittest.TestCase):
+    """Who may use the max_* tools (plan step 8).
+
+    - Telegram: an allowed person in a direct chat with the bot, in a bound session.
+    - Local sessions (CLI, TUI, Desktop, ACP): reading only, and only when the owner turned on
+      `allow_local_sessions`; sending never (v1 sends from Telegram only).
+    - Cron, kanban and every other automation or unknown surface: never, whatever the settings.
+    - Values left in the process environment from an earlier session never count as context.
+    - Every refusal comes before the sidecar is asked anything and before anything is posted.
+    """
+
     def test_only_an_allowed_person_in_a_dm_passes(self):
         cfg = FakeCtx({"gateway_actor_ids": [OWNER]}).get_config
         self.assertIsNone(gate.refusal(DM, cfg))
         cases = {
             "no_session_context": None,
             "cron": {**DM, "cron": "1"},
-            "surface_not_allowed": {**DM, "platform": "cli"},
+            "surface_not_allowed": {**DM, "platform": "discord"},
             "not_dm": {**DM, "chat_type": "forum"},
             "actor_not_allowed": {**DM, "actor_id": "43"},
             "no_session": {**DM, "session_key": ""},
@@ -142,6 +162,31 @@ class GateTest(unittest.TestCase):
             self.assertEqual(gate.refusal(facts, cfg), reason)
         self.assertEqual(gate.refusal({**DM, "actor_id": ""}, cfg), "actor_not_allowed")
         self.assertEqual(gate.refusal(DM, FakeCtx({}).get_config), "actor_not_allowed")
+        self.assertIsNone(gate.refusal(DM, cfg, sending=True), "Telegram may send")
+
+    def test_local_sessions_read_only_when_the_owner_allowed_it(self):
+        off = FakeCtx({"gateway_actor_ids": [OWNER]}).get_config
+        on = FakeCtx({"gateway_actor_ids": [OWNER], "allow_local_sessions": True}).get_config
+        for source in ("cli", "tui", "gui", "acp"):
+            self.assertEqual(gate.refusal(local(source), off), "local_not_allowed", source)
+            self.assertIsNone(gate.refusal(local(source), on), source)
+            for cfg in (off, on):
+                self.assertEqual(gate.refusal(local(source), cfg, sending=True), "send_unsupported_surface",
+                                 source)
+
+    def test_automation_and_unknown_surfaces_are_refused_whatever_the_settings(self):
+        on = FakeCtx({"gateway_actor_ids": [OWNER], "allow_local_sessions": True}).get_config
+        self.assertEqual(gate.refusal(local("kanban"), on), "kanban")
+        self.assertEqual(gate.refusal(local("kanban"), on, sending=True), "kanban")
+        self.assertEqual(gate.refusal(local("cli", cron="1"), on), "cron")
+        # `hermes -z`, third-party integrations, cron and rooms run as local sessions too, and a
+        # label this build does not know may be anything: only the four interactive clients pass.
+        for source in ("oneshot", "tool", "cron", "bot_room", "a2a", "local", "", "TUI", "something-new"):
+            self.assertEqual(gate.refusal(local(source), on), "surface_not_allowed", repr(source))
+        # A Telegram turn of a person outside the list does not become "local" by carrying a label,
+        # and neither does a turn of another messaging platform: a mixed context is refused.
+        self.assertEqual(gate.refusal({**DM, "actor_id": "43", "source": "tui"}, on), "actor_not_allowed")
+        self.assertEqual(gate.refusal(local("tui", platform="discord"), on), "surface_not_allowed")
 
     def test_refused_context_gets_nothing_and_nothing_is_posted(self):
         h = Harness(facts={**DM, "chat_type": "group"})
@@ -151,6 +196,131 @@ class GateTest(unittest.TestCase):
         self.assertEqual(h.posted, [])
         self.assertEqual(h.calls, [])
         self.assertEqual(h.hook("whatever")["action"], "block")
+
+    def test_an_allowed_local_session_reads_but_cannot_draft_or_confirm(self):
+        h = Harness(settings={"allow_local_sessions": True}, facts=local("tui"))
+        json.loads(h.handlers["max_me"]({}))
+        self.assertEqual([c[0] for c in h.calls], ["me"], "reading reaches the sidecar")
+        h.calls.clear()
+        for name, args in (("max_send_draft", {"chat_id": 7, "text": "x"}), ("max_send_confirm", {"draft_id": "ab"})):
+            answer = json.loads(h.handlers[name](args))
+            self.assertEqual((answer["status"], answer.get("reason")), ("refused", "send_unsupported_surface"), name)
+        verdict = h.hook("ab")
+        self.assertEqual(verdict["action"], "block")
+        self.assertIn("send_unsupported_surface", verdict["message"])
+        self.assertEqual(h.calls, [])
+        self.assertEqual(h.posted, [])
+
+    def test_kanban_and_a_local_session_by_default_get_nothing(self):
+        for settings, facts in (({"allow_local_sessions": True}, local("kanban")), ({}, local("cli"))):
+            h = Harness(settings=settings, facts=facts)
+            for name in ("max_me", "max_chats", "max_history", "max_status"):
+                self.assertEqual(json.loads(h.handlers[name]({"chat_id": 7}))["status"], "refused", name)
+            self.assertEqual(h.calls, [], facts["source"])
+
+
+class SettingsTest(unittest.TestCase):
+    """Settings are written by hand into config.yaml, and Hermes only logs a warning when a value
+    does not match `config_schema`, then hands it over as it is. A switch is on only when it is the
+    boolean `true`; a mistyped value never widens access and never breaks the gate."""
+
+    def cfg(self, **settings):
+        return FakeCtx(settings).get_config
+
+    def test_a_single_id_written_without_a_list_means_that_one_person(self):
+        for written in ("4243", 4243, ["4243"], [4243]):
+            cfg = self.cfg(gateway_actor_ids=written)
+            self.assertIsNone(gate.refusal({**DM, "actor_id": "4243"}, cfg), repr(written))
+            for other in ("4", "2", "424", ""):
+                self.assertEqual(gate.refusal({**DM, "actor_id": other}, cfg), "actor_not_allowed",
+                                 f"{written!r} must not let {other!r} in")
+
+    def test_an_id_list_of_another_shape_lets_nobody_in(self):
+        for written in ({"4243": True}, True, 4243.0, [True], [None], [["4243"]], None):
+            cfg = self.cfg(gateway_actor_ids=written)
+            for actor in ("4243", "1", "True", "None"):
+                self.assertEqual(gate.refusal({**DM, "actor_id": actor}, cfg), "actor_not_allowed",
+                                 f"{written!r} / {actor!r}")
+
+    def test_a_switch_is_on_only_when_it_is_true(self):
+        for written in ("true", "false", "yes", 1, "1", [True], {"x": 1}):
+            self.assertEqual(gate.refusal(local("tui"), self.cfg(allow_local_sessions=written)),
+                             "local_not_allowed", repr(written))
+            h = Harness(settings={"send_enabled": written})
+            self.assertEqual(h.draft()["status"], "send_disabled", repr(written))
+            self.assertEqual(h.hook("ab")["action"], "block", repr(written))
+            self.assertEqual((h.calls, h.posted), ([], []), repr(written))
+        self.assertIsNone(gate.refusal(local("tui"), self.cfg(allow_local_sessions=True)))
+
+    def test_turning_sending_off_stops_a_pending_draft_at_the_card(self):
+        for written in (False, "true", "false"):
+            h = Harness()
+            draft_id = h.draft()["draft_id"]
+            h.settings.settings["send_enabled"] = written
+            self.assertEqual(h.hook(draft_id)["action"], "block", repr(written))
+            h.answer(draft_id, "once")
+            self.assertEqual(h.confirm(draft_id)["status"], "send_disabled", repr(written))
+            self.assertEqual(h.max.sent, [], repr(written))
+
+    def test_only_false_lifts_dm_only(self):
+        group = {**DM, "chat_type": "group"}
+        for written in ("false", "no", 0, None, "", []):
+            cfg = self.cfg(gateway_actor_ids=[OWNER], gateway_dm_only=written)
+            self.assertEqual(gate.refusal(group, cfg), "not_dm", repr(written))
+        self.assertIsNone(gate.refusal(group, self.cfg(gateway_actor_ids=[OWNER], gateway_dm_only=False)))
+
+
+class SessionFactsTest(unittest.TestCase):
+    """What the gate is told about the turn comes from what Hermes bound for it, never from the
+    process environment (a gateway keeps the variables of whatever started it)."""
+
+    STALE = {"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_CHAT_TYPE": "dm",
+             "HERMES_SESSION_ACTOR_ID": OWNER, "HERMES_SESSION_KEY": "agent:main:telegram:dm:1",
+             "HERMES_SESSION_SOURCE": "tui"}
+
+    def hermes(self, bound, policy=None, with_policy_module=True):
+        """Stand-ins for the two Hermes modules, with their contract: `bound_session_env` gives ""
+        for anything this turn did not bind, `get_session_env` falls back to the process env."""
+        context = types.ModuleType("gateway.session_context")
+        context.bound_session_env = lambda name: bound.get(name, "")
+        context.get_session_env = lambda name, default="": bound.get(name, os.environ.get(name, default))
+        modules = {"gateway": types.ModuleType("gateway"), "gateway.session_context": context}
+        if with_policy_module:
+            policies = types.ModuleType("gateway.session_policy")
+            policies.active_policy = lambda: policy
+            modules["gateway.session_policy"] = policies
+        return mock.patch.dict(sys.modules, modules)
+
+    def test_values_left_in_the_process_environment_are_not_a_context(self):
+        cfg = FakeCtx({"gateway_actor_ids": [OWNER], "allow_local_sessions": True}).get_config
+        with mock.patch.dict(os.environ, self.STALE), self.hermes({}):
+            facts = gate.session_facts()
+        self.assertIsNotNone(facts)
+        self.assertIsNotNone(gate.refusal(facts, cfg))
+        self.assertEqual(facts["platform"], "")
+        self.assertEqual(facts["source"], "")
+
+    def test_a_bound_telegram_dm_is_seen_as_one(self):
+        cfg = FakeCtx({"gateway_actor_ids": [OWNER]}).get_config
+        bound = {k: v for k, v in self.STALE.items() if k != "HERMES_SESSION_SOURCE"}
+        with self.hermes(bound):
+            self.assertIsNone(gate.refusal(gate.session_facts(), cfg, sending=True))
+
+    def test_the_local_client_comes_from_the_turns_policy(self):
+        on = FakeCtx({"allow_local_sessions": True}).get_config
+        bound = {"HERMES_SESSION_KEY": "agent:main:local:9"}
+        with self.hermes(bound, policy=SimpleNamespace(source="gui", platform="desktop")):
+            self.assertIsNone(gate.refusal(gate.session_facts(), on))
+        with self.hermes(bound, policy=SimpleNamespace(source="kanban", platform="cli")):
+            self.assertEqual(gate.refusal(gate.session_facts(), on), "kanban")
+        with self.hermes(bound, policy=None):
+            self.assertEqual(gate.refusal(gate.session_facts(), on), "surface_not_allowed")
+        with self.hermes(bound, with_policy_module=False):
+            self.assertEqual(gate.refusal(gate.session_facts(), on), "surface_not_allowed")
+
+    def test_outside_hermes_there_is_no_context(self):
+        with mock.patch.dict(sys.modules, {"gateway": None, "gateway.session_context": None}):
+            self.assertIsNone(gate.session_facts())
 
 
 class ConfirmTest(unittest.TestCase):

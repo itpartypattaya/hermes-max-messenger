@@ -40,7 +40,7 @@ config_schema:
   gateway_actor_ids:
     type: list
     default: []
-    description: "Telegram user ids allowed to use the max_* tools in the gateway. Empty means nobody."
+    description: "Telegram user ids allowed to use the max_* tools in the gateway, as a list. Empty means nobody."
   gateway_dm_only:
     type: bool
     default: true
@@ -48,7 +48,7 @@ config_schema:
   allow_local_sessions:
     type: bool
     default: false
-    description: "Allow reading from CLI, TUI and Desktop sessions. Sending is Telegram-only in v1."
+    description: "Allow reading from CLI, TUI, Desktop and ACP sessions (never kanban, cron or `hermes -z`). Sending is Telegram-only in v1."
   bridge:
     type: dict
     default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: []}

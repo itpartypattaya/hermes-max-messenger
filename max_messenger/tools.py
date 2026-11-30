@@ -63,15 +63,15 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
 
     def refused(tool: str):
         current = facts()
-        reason = gate.refusal(current, get_config)
+        reason = gate.refusal(current, get_config, sending=tool in ("max_send_draft", "max_send_confirm"))
         if reason:
-            log("gate_refused", tool=tool, reason=reason,
-                platform=(current or {}).get("platform"), chat_type=(current or {}).get("chat_type"))
+            log("gate_refused", tool=tool, reason=reason, platform=(current or {}).get("platform"),
+                chat_type=(current or {}).get("chat_type"), source=(current or {}).get("source"))
             return current, json.dumps({"status": "refused", "reason": reason})
         return current, None
 
     def sending_off():
-        if get_config("send_enabled", default=False):
+        if gate.switch(get_config, "send_enabled"):
             return None
         return json.dumps({"status": "send_disabled",
                            "hint": "Sending is off (`send_enabled: false` in plugin settings)."})
