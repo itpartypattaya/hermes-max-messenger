@@ -1,27 +1,196 @@
 # max-messenger for Hermes Agent
 
-**Unofficial. Not affiliated with MAX / VK.**
+**Unofficial. Not affiliated with MAX / VK.** [По-русски](README.ru.md)
 
-A Hermes plugin for your *personal* MAX account: read chats, reply with human confirmation, and an
-optional bridge that mirrors incoming MAX messages into one Telegram topic, where your reply goes
-back to MAX without the model.
+A Hermes plugin for your *personal* MAX account. The agent can read your chats and send a reply
+after a human confirms it. An optional bridge mirrors incoming MAX messages into one Telegram
+topic, where a reply goes back to MAX without the model.
 
-**Status: 0.1.0, skeleton.** The tools, hooks and CLI commands are registered, but nothing talks to
-MAX yet: every tool reports `not_set_up` / `setup_stale` / `sidecar_down`, and sending is blocked.
-
-## How it is built
-- The plugin runs inside Hermes and imports only the standard library and the public Hermes API.
-- The MAX connection lives in a separate **sidecar** process with its own venv
-  (`python_runtime: external`), built by `hermes max-messenger setup` from a hash-pinned lock file.
-  The client library is [PyMax](https://pypi.org/project/maxapi-python/) (unofficial).
-- One sidecar per Hermes profile. Nothing starts it implicitly: you run it (or a systemd user unit).
+**Status: 0.3.0, beta.** Reading and sending through the sidecar were checked on a live install.
+Not checked live yet: the preview and the approval card in Telegram, and the bridge (both are
+covered by tests).
 
 ## Before you use it
-PyMax presents itself as the MAX web client. Using it may break the MAX terms of service, and the
-account may be banned. Anyone who can run commands as the Hermes user, including the agent's own
-terminal, can read the stored MAX session. A full disclosure and threat model will come with 1.0.
+Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
+- PyMax, the client library, presents itself as the MAX web client. This breaks the MAX user
+  agreement (clauses 4.3.7 and 4.3.10). MAX may ban the account; that risk is yours.
+- Anyone who can run commands as the Hermes user, including the agent's own terminal tool, can
+  read the MAX session and send messages from your account without any confirmation.
 
-Platforms: Linux and macOS. Hermes `>=0.23.4`.
+## How it is built
+- **The plugin** runs inside Hermes. It imports only the standard library and the public Hermes
+  API, and it never downloads, starts or updates anything on its own.
+- **The sidecar** is a separate process with its own venv (`python_runtime: external`). It is the
+  only owner of the MAX connection and session. The plugin talks to it over a unix socket (`0600`,
+  owner checked) in the plugin data dir.
+- One sidecar per Hermes profile; one MAX account per profile. Nothing starts the sidecar
+  implicitly: you start it, or a systemd user unit does.
+- The client library is [PyMax](https://pypi.org/project/maxapi-python/) 2.5.0 (unofficial,
+  third party), installed from a hash-pinned lock file.
+
+## Requirements
+- Linux or macOS (unix socket, `flock`). Windows is not supported.
+- Hermes `>=0.23.4`; the sidecar venv uses the same Python as Hermes (3.11 or newer).
+- Checked live on Linux x86_64 with Python 3.11. CI installs the lock on Linux x86_64 and macOS
+  arm64 with Python 3.11 and 3.14.
+- Sending works only from Telegram through the Hermes gateway in this version. Reading also works
+  in CLI, TUI and Desktop sessions if you allow it.
+
+## Install
+1. Install and enable the plugin:
+   `hermes plugins install itpartypattaya/hermes-max-messenger --enable`.
+2. Build the sidecar venv: `hermes max-messenger setup`. It asks before it downloads PyMax and its
+   dependencies from PyPI. Only wheels, only from `pypi.org`, every file checked against the hashes
+   in `sidecar/requirements.lock`; your `pip.conf` and extra indexes are ignored.
+3. Sign in once: `hermes max-messenger login`. Run it yourself in a terminal. It shows a QR code;
+   scan it in the MAX app on your phone and enter the 2FA password if you have one.
+4. Start the sidecar: `hermes max-messenger start`, or install the systemd user unit from
+   `contrib/max-messenger.service` (instructions inside the file).
+5. Set who may use the tools (see [Settings](#settings)) and enable the `max-messenger` toolset
+   for Telegram (`hermes tools`, or `platform_toolsets.telegram` in `config.yaml`). Restart the
+   gateway.
+6. Check: `hermes max-messenger status`, then ask the agent in your Telegram DM "which MAX account
+   is connected?".
+
+Sending is off until you set `send_enabled: true`. Try reading first.
+
+## Settings
+`hermes plugins config max-messenger`, or `plugins.entries.max-messenger.settings` in `config.yaml`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `gateway_actor_ids` | `[]` | Telegram user ids allowed to use the `max_*` tools. Empty: nobody. |
+| `gateway_dm_only` | `true` | Tools work only in a direct chat with the bot. |
+| `allow_local_sessions` | `false` | Allow reading from CLI, TUI, Desktop and ACP sessions. Never kanban, cron or `hermes -z`. |
+| `send_enabled` | `false` | Allow agent-initiated sends (draft, then human confirmation). |
+| `bridge` | off | See [Bridge](#bridge). |
+
+Every `max_*` call checks the context first: the gateway's Telegram platform, a DM (unless you
+turn `gateway_dm_only` off), a user from `gateway_actor_ids`, a bound session. Anything unclear is
+refused. Cron and kanban are always refused. Subagents inherit the user and can read.
+
+Also narrow `approvals.approvers` in Hermes to the people who should confirm sends. By default
+anyone allowed in the chat who sees the approval card can press it.
+
+## Tools
+`max_me`, `max_chats`, `max_history`, `max_send_draft`, `max_send_confirm`, `max_status`. The
+bundled skill (`max-messenger:max-messenger`) tells the agent how to use them.
+
+- Reading returns up to about 48 KB per call and a cursor for more. Attachments are shown by type
+  only; files are not downloaded.
+- Sending takes two steps. `max_send_draft` posts a preview in the chat: the recipient and the
+  exact text, up to 3000 characters. `max_send_confirm` shows the Hermes approval card. The text
+  goes to MAX only after a human says yes, and only once. "Once" is enough: "for this session" and
+  "always" also count only for that one draft, but "always" leaves an unused entry in
+  `command_allowlist`.
+- After sending, the sidecar reads the message back from MAX: `sent_verified`, `sent_unverified`
+  or `unknown`. It never retries on its own.
+
+## Bridge
+Off by default. Turning it on does not post your old messages.
+
+```yaml
+bridge:
+  enabled: true
+  chat_id: "-100…"          # a Telegram forum (supergroup) where the Hermes bot can post
+  thread_id: "…"            # the topic
+  allowed_user_ids: ["…"]   # Telegram users whose replies go to MAX
+  group_ids: []             # MAX group chats to mirror; direct chats are always mirrored
+```
+
+- **MAX → Telegram.** Each incoming message in a MAX direct chat (and in the groups listed in
+  `group_ids`) is posted in the topic by the Hermes bot: who wrote it, the text, `[фото]` / `[файл]`
+  marks for attachments. Channels and your own messages are never posted. At most 20 posts a
+  minute; the rest go into one summary. After the sidecar was down, it posts a note that messages
+  may be missing and then the ones it finds. The bridge's own messages are in Russian.
+- **Telegram → MAX.** A reply in the topic to a bridge post by a user from `allowed_user_ids` goes
+  to MAX as a reply to that message. No model and no confirmation: it is your own text. Text only.
+  The outcome appears on your reply: 👍 when MAX has it, otherwise a short message (⚠️ sent but not
+  checked, ❓ unknown, ❌ not sent and why). After ⚠️ or ❓ do not send again; look in MAX.
+- **The model never sees bridge replies.** Replies to bridge posts by anyone else go nowhere. A
+  message in the topic that is not a reply to a bridge post reaches Hermes as usual.
+- The bot token is the Hermes `TELEGRAM_BOT_TOKEN`. The gateway hands it to the running sidecar
+  over the socket, never in argv, environment or files. After a restart of the sidecar, the bridge
+  wakes up with the next message to the bot (or within an hour).
+- Limits: bridge posts are remembered for 90 days; a reply to an older post goes the usual Hermes
+  way. Edits and deletions are not mirrored. MAX "muted" chats are mirrored too: PyMax does not
+  report muting.
+
+## Commands
+Run them yourself in a terminal on the Hermes machine. The order for service commands is
+`stop → setup | login | logout → start`.
+
+| Command | What it does |
+|---|---|
+| `hermes max-messenger setup` | Builds the sidecar venv from the lock file. Run again after Hermes moves to another Python (`setup_stale`). |
+| `hermes max-messenger login` | QR sign-in. The sidecar must be stopped. |
+| `hermes max-messenger logout` | Ends the MAX session and deletes it from this machine. |
+| `hermes max-messenger start` / `stop` | Starts or stops the sidecar. With the systemd unit, use `systemctl --user` instead. |
+| `hermes max-messenger status` | Setup, sidecar state, account id, a hint for the next step. |
+| `hermes max-messenger reconnect` | After the sidecar gave up reconnecting (`disconnected`). |
+
+The sidecar only restores a saved session. If MAX ends it, the state is `auth_required` and
+nothing asks for a code or a QR on its own.
+
+Disabling or removing the plugin in Hermes does **not** stop the sidecar: it keeps the MAX
+connection, and the bridge keeps posting until you run `hermes max-messenger stop` (or stop the
+unit).
+
+## Disclosure
+- **Unofficial client.** PyMax presents itself as the MAX web client and sends device
+  fingerprints. This breaks clauses 4.3.7 and 4.3.10 of the MAX user agreement. The account may be
+  banned.
+- **Downloads.** Only `hermes max-messenger setup` downloads anything: PyMax 2.5.0 and its
+  dependencies, some with native code (pydantic-core, zstandard, aiohttp, msgpack), from PyPI,
+  checked against the hashes in the lock file, into a separate venv. The repository holds no
+  binaries.
+- **A long-running process.** The sidecar keeps a permanent connection to MAX. PyMax trusts an
+  extra root certificate for its own uploads.
+- **Secrets outside Hermes.** The MAX session is a SQLite file in the plugin data dir
+  (`<HERMES_HOME>/plugin-data/max-messenger`, `0700`; files `0600`, with `-wal` and `-shm`). PyMax
+  writes the token there and refreshes it when the server sends a new one. Exclude this directory
+  from backups.
+- **Network.** `api.oneme.ru` and other MAX hosts (sidecar); `api.telegram.org` (bridge only).
+  No telemetry.
+- **Where your messages go.** Into the agent's context, and so into session history and to your
+  model provider, only through the tools. The full text of an outgoing message is shown in the
+  chat before confirmation. With the bridge on, incoming MAX messages are visible to everyone in
+  that Telegram topic.
+- **The bridge hook** `pre_gateway_dispatch` sees every incoming gateway message before
+  authorization and lets everything through except replies to bridge posts in the bridge topic.
+  It reads the sidecar's `bridge.db` and spends at most 2 s on the sidecar.
+- **Logs** hold codes, ids of drafts and counts. No message text, phone numbers, tokens or URLs.
+
+## Threat model
+What is protected:
+- **A model misled by text it read** (a MAX message, a web page). It cannot send without a human
+  yes in the approval card, the confirmation is bound to one draft, and the human sees the exact
+  text first.
+- **Other people in the Telegram chat.** The tools work only for `gateway_actor_ids`, by default
+  only in a DM. Only `allowed_user_ids` can reply through the bridge.
+- **Duplicates and unknown outcomes.** One send per draft. After `unknown` nothing is retried, and
+  the next draft to that chat carries a warning.
+
+What is not protected:
+- **Anything running as the Hermes user**, including the agent's terminal tool, can read the
+  session file or talk to the sidecar socket and send without confirmation. If that matters to
+  you, keep terminal access away from people you do not trust, or deny it access to the plugin
+  data dir.
+- **Who pressed the button.** Hermes does not tell plugins who answered the approval card. The
+  guarantee is "someone in `approvals.approvers` who saw the card", not "the account owner".
+- **PyMax and its dependencies** run with your MAX session. The lock pins exact versions and
+  hashes; it does not review the code.
+- **MAX itself** sees everything, as with any MAX client.
+
+## Revoke access
+1. In the MAX app on your phone, end the session of this client in the list of active sessions.
+   The sidecar then reports `auth_required`.
+2. On the Hermes machine: `hermes max-messenger stop`, then `hermes max-messenger logout`.
+3. Optionally remove the venv and the data dir: `<HERMES_HOME>/plugin-data/max-messenger`.
+
+## Not in this version
+Files (upload or download), forwarding, deleting, voice, search, stories, several accounts,
+Windows, sending from CLI, TUI or Desktop.
 
 ## License
 MIT
