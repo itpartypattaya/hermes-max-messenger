@@ -51,5 +51,5 @@ config_schema:
     description: "Allow reading from CLI, TUI, Desktop and ACP sessions (never kanban, cron or `hermes -z`). Sending is Telegram-only in v1."
   bridge:
     type: dict
-    default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: []}
-    description: "Mirror incoming MAX messages into one Telegram topic; a reply there by an allowed user goes back to MAX."
+    default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: [], group_ids: []}
+    description: "Mirror incoming MAX messages into one Telegram topic (dialogs, plus the MAX groups listed in group_ids); a reply there by an allowed user goes back to MAX. Turning it on does not post the archive."

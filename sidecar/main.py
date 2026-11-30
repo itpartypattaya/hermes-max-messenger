@@ -4,7 +4,8 @@ The data dir is the plugin's (`<hermes home>/plugin-data/max-messenger/`):
 - `session/session.db` (+ `-wal`, `-shm`): the PyMax session, made by `hermes max-messenger login`;
 - `account.json`: `{"account_id": ...}`, written by `login`; a restored session of another account
   is refused;
-- `journal.jsonl`: the send journal (`send.py`); `sidecar.sock`, `sidecar.lock`.
+- `journal.jsonl`: the send journal (`send.py`); `bridge.db` (+ `-wal`, `-shm`): what the bridge
+  posted (`links.py`); `sidecar.sock`, `sidecar.lock`.
 Everything is the owner's only: the dir 0700, files 0600 (PyMax does not set modes itself).
 Exit codes: 0 stopped or already running, 75 lock timeout (systemd retries), 1 other failure.
 """
@@ -16,12 +17,12 @@ import os
 import sys
 from pathlib import Path
 
-from . import journal, lifecycle, log, protocol, read, send, session
+from . import bridge, journal, lifecycle, links, log, protocol, read, send, session
 
 logger = logging.getLogger("max_messenger.sidecar.main")
 
 
-PRIVATE_FILES = ("account.json", "journal.jsonl")
+PRIVATE_FILES = ("account.json", "journal.jsonl", "bridge.db", "bridge.db-wal", "bridge.db-shm")
 
 
 def _tighten(data_dir: Path):
@@ -61,9 +62,16 @@ def make_dispatcher(data_dir: Path):
     recovered = sends.recover()
     if recovered:
         logger.warning("journal: %d sends closed after a restart", len(recovered))
+    def telegram_factory(token):
+        from .telegram import Telegram  # aiohttp comes with the venv
+        return Telegram(token)
+
     conn = session.Connection(adapter_factory,
                               session_file=session_dir / "session.db",
-                              expected_account_id=_expected_account(data_dir))
+                              expected_account_id=_expected_account(data_dir),
+                              on_message=lambda message: incoming.on_message(message),
+                              on_ready=lambda: incoming.on_ready())
+    incoming = bridge.Bridge(conn, links.Links(data_dir / "bridge.db"), telegram_factory=telegram_factory)
     background = set()
 
     def spawn(coro):
@@ -73,7 +81,7 @@ def make_dispatcher(data_dir: Path):
 
     async def status(args):
         state = conn.status()
-        return {"status": state["state"], **state, "pid": os.getpid()}
+        return {"status": state["state"], **state, "pid": os.getpid(), "bridge": incoming.state()}
 
     async def reconnect(args):
         spawn(conn.reconnect())  # the restore-only cycle may outlive the request deadline
@@ -86,13 +94,15 @@ def make_dispatcher(data_dir: Path):
     async def close():
         for task in list(background):
             task.cancel()
+        await incoming.close()
         await conn.close()
 
     spawn(conn.start())
     return protocol.Dispatcher({"status": status, "reconnect": reconnect, "me": reader.me,
                                 "chats": reader.chats, "history": reader.history,
                                 "prepare": sender.prepare, "send": sender.send, "cancel": sender.cancel,
-                                "outcome": sender.outcome}, on_close=close)
+                                "outcome": sender.outcome, "bridge_configure": incoming.configure},
+                              on_close=close)
 
 
 def main(argv=None) -> int:

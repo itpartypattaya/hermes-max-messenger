@@ -54,5 +54,93 @@ class SendRedactionTest(unittest.TestCase):
                 self.assertNotIn(secret, text, where)
 
 
+class BridgeRedactionTest(unittest.TestCase):
+    """The bridge log carries codes and counts only: no token, text, name or id of a person."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.stream = io.StringIO()
+        log.configure(self.stream)
+
+    def tearDown(self):
+        log.reset()
+        self.tmp.cleanup()
+
+    def test_failing_telegram_and_max_leave_no_secret_in_the_log(self):
+        bridge = sidecar_module("bridge")
+        links = sidecar_module("links")
+        contract = sidecar_module("contract")
+        token = "123456:SECRET-BOT-TOKEN"
+
+        class BrokenTelegram:
+            calls = 0
+
+            def __init__(self, token):
+                pass
+
+            async def send_message(self, chat_id, text, thread_id=None, reply_to=None):
+                BrokenTelegram.calls += 1
+                if BrokenTelegram.calls == 1:
+                    raise contract.TelegramError(None)
+                raise contract.TelegramError(403)
+
+            async def close(self):
+                pass
+
+        fake = FakeMax()
+        fake.store[(11, 78)] = {**fake.store[(11, 77)], "id": 78, "time": 1_900_000_000_000}
+
+        async def broken_users(ids):
+            raise RuntimeError(f"users failed {TEXT} {token}")
+        fake.users = broken_users
+
+        async def go():
+            async def no_sleep(seconds):
+                pass
+            b = bridge.Bridge(FakeConnection(fake), links.Links(Path(self.tmp.name) / "bridge.db"),
+                              telegram_factory=BrokenTelegram, sleep=no_sleep)
+            await b.configure({"enabled": True, "chat_id": -100123, "thread_id": 5, "group_ids": [],
+                               "token": token})
+            await b.on_message({**fake.store[(11, 77)], "chat_id": 11, "time": 1_900_000_000_000,
+                                "text": TEXT})
+            await b.idle()
+            await b.close()
+
+        asyncio.run(go())
+        written = self.stream.getvalue()
+        self.assertIn("bridge", written)
+        for secret in SECRETS + ("Позвони", "SECRET-BOT-TOKEN", "Олег", "2002"):
+            self.assertNotIn(secret, written)
+
+    def test_a_summary_and_a_catch_up_log_counts_only(self):
+        from test_sidecar_bridge import PEER, FakeMaxChats, FakeTelegram, TelegramWire, msg, DM, T0, Clock
+        bridge = sidecar_module("bridge")
+        links = sidecar_module("links")
+        fake, wire, clock = FakeMaxChats(), TelegramWire(), Clock()
+
+        async def go():
+            def make():
+                return bridge.Bridge(FakeConnection(fake), links.Links(Path(self.tmp.name) / "bridge.db", clock=clock),
+                                     telegram_factory=lambda token: FakeTelegram(token, wire, clock),
+                                     clock=clock, sleep=clock.sleep, per_minute=3)
+            settings = {"enabled": True, "chat_id": -100123, "thread_id": 5, "group_ids": [], "token": "1:T"}
+            b = make()
+            await b.configure(settings)
+            await b.close()
+            for i in range(6):
+                fake.add(msg(50 + i, DM, PEER, f"{TEXT} {i}", t=T0 + 1 + i))
+            b = make()
+            await b.configure(settings)
+            await b.idle()
+            await b.close()
+
+        asyncio.run(go())
+        written = self.stream.getvalue()
+        self.assertTrue(any("ещё" in p["text"] for p in wire.posts), "the scenario makes a summary")
+        self.assertIn("summary", written)
+        for secret in SECRETS + ("Позвони", "Олег", str(PEER)):
+            self.assertNotIn(secret, written)
+
+
 if __name__ == "__main__":
     unittest.main()

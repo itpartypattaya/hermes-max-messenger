@@ -1,0 +1,119 @@
+"""The plugin side of the bridge: its settings, and handing them with the bot token to the sidecar.
+
+The sidecar keeps the token in memory only, so after a sidecar restart it waits for the plugin.
+`Sync.kick()` hands the settings over at most every `EVERY` seconds: from the dispatch hook (any
+gateway message) and from every `max_*` tool. It does the socket call in a thread: neither the
+message nor the tool waits for it. The hourly idle task calls `Sync.run()` too (Hermes runs idle
+tasks first about an hour after the gateway starts, so it is the fallback, not the main way).
+The token is read from Hermes secrets in the gateway and goes only to the sidecar socket.
+"""
+import logging
+import threading
+import time
+from typing import Callable
+
+from . import client, gate
+
+EVERY = 600.0
+CALL_TIMEOUT = 2.0
+TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
+logger = logging.getLogger("max_messenger.bridge")
+
+
+def _number(value):
+    """A Telegram or MAX id from the settings: an integer, or its digits (with a minus) as a string."""
+    if type(value) is int:  # noqa: E721 - bool is not an id
+        return value
+    if isinstance(value, str):
+        digits = value.strip()
+        body = digits[1:] if digits.startswith("-") else digits
+        if body.isascii() and body.isdigit() and len(body) <= 20:
+            return int(digits)
+    return None
+
+
+def settings(get_config) -> dict:
+    """The bridge settings as the hook and the sidecar use them; `enabled` is False unless they hold."""
+    node = get_config("bridge", default={})
+    node = node if isinstance(node, dict) else {}
+    chat_id = _number(node.get("chat_id"))
+    raw_thread = node.get("thread_id")
+    thread_id = None if raw_thread in (None, "") else _number(raw_thread)
+    groups = sorted({g for g in (_number(x) for x in gate.ids(node.get("group_ids", []))) if g is not None})
+    enabled = (node.get("enabled") is True and chat_id is not None
+               and (raw_thread in (None, "") or thread_id is not None))
+    return {"enabled": enabled, "chat_id": chat_id, "thread_id": thread_id, "group_ids": groups,
+            "allowed_user_ids": gate.ids(node.get("allowed_user_ids", []))}
+
+
+def _hermes_secret(name):
+    try:
+        from agent.secret_scope import get_secret
+    except ImportError:  # outside Hermes
+        return None
+    return get_secret(name)
+
+
+def _thread(fn):
+    threading.Thread(target=fn, name="max-bridge-sync", daemon=True).start()
+
+
+class Sync:
+    def __init__(self, get_data_dir: Callable, get_config: Callable, *, get_secret=_hermes_secret,
+                 call=client.call, clock=time.monotonic, spawn=None, log=lambda *a, **k: None):
+        self._get_data_dir, self._get_config = get_data_dir, get_config
+        self._get_secret, self._call = get_secret, call
+        self._clock, self._spawn, self._log = clock, spawn or _thread, log
+        self._last = None
+        self._lock = threading.Lock()
+
+    def _request(self):
+        """(args, outcome code): what to send to the sidecar, or None and why not."""
+        s = settings(self._get_config)
+        if not s["enabled"]:
+            return {"enabled": False}, None
+        token = self._get_secret(TOKEN_NAME)
+        if not isinstance(token, str) or not token.strip():
+            return None, "token_missing"
+        return {"enabled": True, "chat_id": s["chat_id"], "thread_id": s["thread_id"],
+                "group_ids": s["group_ids"], "token": token.strip()}, None
+
+    def _send(self, args) -> str:
+        answer = self._call(self._get_data_dir(), "bridge_configure", args, CALL_TIMEOUT)
+        status = answer.get("status") if isinstance(answer, dict) else None
+        self._log("bridge_sync", enabled=args["enabled"], status=status)
+        return str(status)
+
+    def run(self) -> str:
+        """Hand the settings over now (the idle task). Never raises."""
+        try:
+            args, why = self._request()
+            if args is None:
+                self._log("bridge_sync", status=why)
+                return why
+            return self._send(args)
+        except Exception as exc:
+            logger.warning("max-messenger bridge sync failed: %s", type(exc).__name__)
+            return "error"
+
+    def kick(self):
+        """From a hook or a tool: at most every `EVERY` seconds, in a thread. Never raises."""
+        try:
+            with self._lock:
+                now = self._clock()
+                if self._last is not None and now - self._last < EVERY:
+                    return
+                self._last = now
+            args, why = self._request()  # the secret scope is the caller's: read it here
+            if args is None:
+                self._log("bridge_sync", status=why)
+                return
+
+            def send():
+                try:
+                    self._send(args)
+                except Exception as exc:
+                    logger.warning("max-messenger bridge sync failed: %s", type(exc).__name__)
+            self._spawn(send)
+        except Exception as exc:
+            logger.warning("max-messenger bridge sync failed: %s", type(exc).__name__)

@@ -9,7 +9,8 @@ Contract with the core (`session.Connection`), see also `contract.py`:
   the core does, restore-only, with its own pauses.
 - Reading (`fetch_chats`, `fetch_history`, `users`) returns `model_dump()` dicts; the core picks
   the fields. Sending: `chat`, `get_message`, `send_message`, `canonical` (plan step 7).
-  Incoming messages (`on_message`) are wired in plan step 9.
+- Incoming messages: `on_message(model_dump())` with `chat_id`, each in its own task, so a handler
+  that asks MAX for names does not wait inside PyMax's dispatch.
 """
 import asyncio
 import logging
@@ -43,6 +44,7 @@ def _is_revoked(exc) -> bool:
 class MaxAdapter:
     def __init__(self, session_dir, *, on_message=None, on_disconnect, connect_timeout=60.0):
         self._session_dir = Path(session_dir)
+        self._on_message = on_message
         self._on_disconnect = on_disconnect
         self._connect_timeout = connect_timeout
         self._client = None
@@ -63,6 +65,11 @@ class MaxAdapter:
         @self._client.on_start()
         async def _started(*args):
             ready.set()
+
+        if self._on_message is not None:
+            @self._client.on_message()
+            async def _incoming(message, *args):
+                self._spawn(self._on_message({**message.model_dump(), "chat_id": message.chat_id}))
 
         self._task = asyncio.create_task(self._client.start())
         waiter = asyncio.create_task(ready.wait())
@@ -127,15 +134,18 @@ class MaxAdapter:
         clean, elements = Formatter.format_markdown(text)
         return clean, [e.model_dump() for e in elements]
 
+    def _spawn(self, coro):
+        task = asyncio.get_running_loop().create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
     def _ended(self, task):
         if not task.cancelled() and task.exception() is not None:
             log.warning("connection ended: %s", type(task.exception()).__name__)
         if self._closing or self._reported:
             return
         self._reported = True
-        report = asyncio.get_running_loop().create_task(self._on_disconnect())
-        self._background.add(report)
-        report.add_done_callback(self._background.discard)
+        self._spawn(self._on_disconnect())
 
     async def close(self):
         self._closing = True

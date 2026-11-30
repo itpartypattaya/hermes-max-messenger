@@ -6,12 +6,14 @@
 - `pre_gateway_dispatch`: only messages in the configured bridge topic that reply to a known bridge
   message are taken (`skip`), so neither the reply nor the MAX text it quotes reaches the model.
   Hermes hands a message to the model when this hook raises, so inside the bridge topic a failure
-  still answers `skip`.
+  still answers `skip`. Any message first kicks the hand-over of the bridge settings to the sidecar
+  (`bridge.Sync.kick`: at most every ten minutes, in a thread, never raises).
 """
 import json
 from pathlib import Path
 from typing import Callable
 
+from . import bridge as bridge_settings
 from . import gate, preview
 from .drafts import Drafts
 
@@ -28,7 +30,7 @@ def _bridge_message_ids(data_dir: Path) -> set[str]:
 
 def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts: Drafts,
                facts: Callable[[], dict] = gate.session_facts,
-               log: Callable[..., None] = lambda *a, **k: None) -> dict:
+               log: Callable[..., None] = lambda *a, **k: None, sync=None) -> dict:
 
     def pre_tool_call(tool_name="", args=None, task_id="", **kwargs):
         if tool_name != "max_send_confirm":
@@ -56,12 +58,18 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
         return None
 
     def pre_gateway_dispatch(event=None, gateway=None, session_store=None, **kwargs):
-        bridge = get_config("bridge", default={}) or {}
-        if not isinstance(bridge, dict) or not bridge.get("enabled"):
+        if sync is not None:
+            try:
+                sync.kick()
+            except Exception as exc:  # kick never raises; this guards the hook that sees every message
+                log("bridge_kick_error", error_type=type(exc).__name__)
+        bridge = bridge_settings.settings(get_config)
+        if not bridge["enabled"]:
             return None
         source = getattr(event, "source", None)
-        if (str(getattr(source, "chat_id", "")) != str(bridge.get("chat_id", ""))
-                or str(getattr(source, "thread_id", "") or "") != str(bridge.get("thread_id", ""))):
+        thread = "" if bridge["thread_id"] is None else str(bridge["thread_id"])
+        if (str(getattr(source, "chat_id", "")) != str(bridge["chat_id"])
+                or str(getattr(source, "thread_id", "") or "") != thread):
             return None
         reply_to = getattr(event, "reply_to_message_id", None)
         if not reply_to:
@@ -70,8 +78,7 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
             if str(reply_to) not in _bridge_message_ids(get_data_dir()):
                 return None
             user_id = str(getattr(source, "user_id", "") or "")
-            allowed = {str(x) for x in (bridge.get("allowed_user_ids") or [])}
-            log("bridge_reply", allowed=user_id in allowed, user_id=user_id,
+            log("bridge_reply", allowed=user_id in bridge["allowed_user_ids"], user_id=user_id,
                 reply_to=str(reply_to), own=getattr(event, "reply_to_is_own_message", None),
                 has_text=bool(getattr(event, "text", "")), media=len(getattr(event, "media_urls", []) or []),
                 message_id=getattr(event, "message_id", None))

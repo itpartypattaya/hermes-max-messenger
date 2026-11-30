@@ -45,10 +45,12 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
                   drafts: Drafts, post_message: Callable[[str], object],
                   facts: Callable[[], dict] = gate.session_facts,
                   log: Callable[..., None] = lambda *a, **k: None,
-                  call: Callable = client.call) -> dict:
+                  call: Callable = client.call, sync=None) -> dict:
     """Handlers keyed by tool name. `get_data_dir` resolves the per-profile data dir on each call."""
 
     def ask_sidecar(op: str, args: dict) -> dict:
+        if sync is not None:
+            sync.kick()  # the bridge settings, in a thread: the tool does not wait for it
         try:
             data_dir = get_data_dir()
         except FileNotFoundError:

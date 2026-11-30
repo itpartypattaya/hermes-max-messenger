@@ -1,24 +1,14 @@
 """What a person sees before a send: the preview in the chat and the summary on the approval card.
 
 Names and quotes come from other people: control, format (bidi, zero-width) and line/paragraph
-separator characters are shown as visible codes, so a name cannot add lines or reorder the text
-around it. The message text itself is shown exactly as it will be sent.
+separator characters are shown as visible codes (`sidecar/text.py`), so a name cannot add lines or
+reorder the text around it. The message text itself is shown exactly as it will be sent.
 """
-import unicodedata
+from ..sidecar.text import utf16_len, visible  # noqa: F401 - utf16_len is used by tools.py
 
 LIMIT_UTF16 = 3000  # Telegram counts UTF-16 units and allows 4096; the rest is room for its markup
 CARD_NAME_CHARS = 60
-_HIDDEN = {"Cc", "Cf", "Zl", "Zp"}
 _TYPES = {"DIALOG": "личный чат", "CHAT": "группа", "CHANNEL": "канал"}
-
-
-def utf16_len(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
-
-
-def visible(text) -> str:
-    """A string from another person, safe to put on one line of a preview."""
-    return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c) in _HIDDEN else c for c in str(text))
 
 
 def _title(chat: dict) -> str:

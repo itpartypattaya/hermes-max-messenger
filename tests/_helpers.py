@@ -65,6 +65,11 @@ class FakeCtx:
         self.hooks = {}
         self.cli = {}
         self.skills = {}
+        self.idle_tasks = {}
+
+    def register_idle_task(self, name, fn, *, interval_hours, min_idle_hours=2.0, first_run="defer"):
+        self.idle_tasks[name] = {"fn": fn, "interval_hours": interval_hours,
+                                 "min_idle_hours": min_idle_hours, "first_run": first_run}
 
     def register_tool(self, name, toolset, schema, handler, **kwargs):
         self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler}

@@ -11,6 +11,7 @@ What a user relies on:
 
 MAX itself is replaced by a fake adapter with the contract of `sidecar/max_adapter.py`.
 """
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -129,6 +130,29 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c.status()["generation"], 2)
         self.assertEqual(self.delays, [1.0, 2.0, 4.0])
         self.assertTrue(server.adapters[0].closed, "the old connection is closed before a new one")
+
+    async def test_every_new_connection_tells_the_bridge_to_catch_up_and_a_refused_one_does_not(self):
+        # The bridge posts what came while the sidecar was not connected (plan step 9).
+        server = FakeMax("ok", "network", "ok")
+        ready = []
+
+        async def on_ready():
+            ready.append(c.status()["generation"])
+
+        c = self.conn(server, on_ready=on_ready)
+        await c.start()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(ready, [1])
+        await server.adapters[0].drop()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(ready, [1, 2])
+        refused = self.conn(FakeMax("auth"), on_ready=on_ready)
+        await refused.start()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(ready, [1, 2])
 
     async def test_after_the_ceiling_it_stays_disconnected_until_asked(self):
         server = FakeMax("ok", *["network"] * 5)

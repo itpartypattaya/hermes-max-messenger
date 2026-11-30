@@ -6,7 +6,7 @@ at registration time.
 """
 from pathlib import Path
 
-from .max_messenger import cli, hooks, probe, schemas, tools
+from .max_messenger import bridge, cli, hooks, probe, schemas, tools
 from .max_messenger.drafts import Drafts
 
 PLUGIN_NAME = "max-messenger"
@@ -21,13 +21,18 @@ def _data_dir() -> Path:
 def register(ctx):
     drafts = Drafts()
     log = probe.make_logger(_data_dir)
+    sync = bridge.Sync(_data_dir, ctx.get_config, log=log)
     handlers = tools.make_handlers(_data_dir, ctx.get_config, drafts=drafts,
-                                   post_message=ctx.post_message, log=log)
+                                   post_message=ctx.post_message, log=log, sync=sync)
     for schema in schemas.ALL:
         ctx.register_tool(name=schema["name"], toolset=PLUGIN_NAME, schema=schema,
                           handler=handlers[schema["name"]])
-    for name, callback in hooks.make_hooks(_data_dir, ctx.get_config, drafts=drafts, log=log).items():
+    for name, callback in hooks.make_hooks(_data_dir, ctx.get_config, drafts=drafts, log=log,
+                                           sync=sync).items():
         ctx.register_hook(name, callback)
+    # The sidecar holds the bot token in memory only: hand the bridge settings over hourly too.
+    ctx.register_idle_task("bridge-sync", lambda run: sync.run(), interval_hours=1, min_idle_hours=0,
+                           first_run="immediate")
     ctx.register_cli_command(
         name=PLUGIN_NAME,
         help="Manage the MAX sidecar (setup, login, start, stop, status)",

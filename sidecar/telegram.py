@@ -1,0 +1,66 @@
+"""Telegram Bot API for the bridge. Thin on purpose: the HTTP part is checked live, not in unit tests.
+
+The token is part of every request URL, so nothing here logs a URL or the text of an exception:
+`TelegramError` carries only the HTTP code and the pause Telegram asked for. aiohttp comes with the
+sidecar venv (a PyMax dependency) and is imported only when a client is made.
+"""
+from .contract import TelegramError
+
+API = "https://api.telegram.org"
+
+
+def message_payload(chat_id: int, text: str, thread_id=None, reply_to=None) -> dict:
+    """`sendMessage` body: plain text (no `parse_mode`), no link previews (Telegram would fetch URLs
+    of other people's messages), into the topic when there is one."""
+    body = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
+    if thread_id is not None:
+        body["message_thread_id"] = thread_id
+    if reply_to is not None:
+        body["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+    return body
+
+
+def error_from(status, body) -> TelegramError:
+    """The error of a failed call: the HTTP code and `parameters.retry_after` of a 429."""
+    retry_after = None
+    if isinstance(body, dict) and isinstance(body.get("parameters"), dict):
+        value = body["parameters"].get("retry_after")
+        if type(value) is int and value >= 0:  # noqa: E721
+            retry_after = value
+    return TelegramError(status, retry_after=retry_after)
+
+
+class Telegram:
+    def __init__(self, token: str, *, timeout: float = 10.0):
+        self._token = token
+        self._timeout = timeout
+        self._session = None
+
+    async def _call(self, method: str, body: dict) -> dict:
+        import aiohttp
+        if self._session is None:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self._timeout))
+        try:
+            async with self._session.post(f"{API}/bot{self._token}/{method}", json=body) as resp:
+                status = resp.status
+                try:
+                    data = await resp.json(content_type=None)
+                except ValueError:
+                    data = None
+        except Exception:  # network, timeout, TLS: Telegram was not reached
+            raise TelegramError(None) from None
+        if status != 200 or not isinstance(data, dict) or data.get("ok") is not True:
+            raise error_from(status, data)
+        return data.get("result")
+
+    async def send_message(self, chat_id: int, text: str, thread_id=None, reply_to=None) -> int:
+        result = await self._call("sendMessage", message_payload(chat_id, text, thread_id, reply_to))
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if type(message_id) is not int:  # noqa: E721
+            raise TelegramError(200)
+        return message_id
+
+    async def close(self):
+        if self._session is not None:
+            await self._session.close()
+            self._session = None
