@@ -8,17 +8,19 @@ Contract with the core (`session.Connection`), see also `contract.py`:
   calls `on_disconnect()` once, in its own task. PyMax does not reconnect (`reconnect=False`):
   the core does, restore-only, with its own pauses.
 - Reading (`fetch_chats`, `fetch_history`, `users`) returns `model_dump()` dicts; the core picks
-  the fields. Incoming messages (`on_message`) and sending are wired in plan steps 7 and 9.
+  the fields. Sending: `chat`, `get_message`, `send_message`, `canonical` (plan step 7).
+  Incoming messages (`on_message`) are wired in plan step 9.
 """
 import asyncio
 import logging
 from pathlib import Path
 
 from pymax import ExtraConfig, WebClient
-from pymax.exceptions import ApiError
+from pymax.exceptions import ApiError, PyMaxError
+from pymax.formatting.markdown import Formatter
 from pymax.protocol.enums import Opcode
 
-from .contract import AuthRequired
+from .contract import AuthRequired, NotSent
 
 log = logging.getLogger("max_messenger.sidecar.adapter")
 SESSION_NAME = "session.db"
@@ -96,6 +98,34 @@ class MaxAdapter:
 
     async def users(self, ids) -> list:
         return [u.model_dump() for u in await self._client.get_users(list(ids)) if u is not None]
+
+    # Sending (`sidecar/send.py`).
+    async def chat(self, chat_id):
+        """`model_dump()` of the chat, or None when MAX does not give it to this account."""
+        try:
+            return (await self._client.get_chat(chat_id)).model_dump()
+        except PyMaxError:  # "Chat not found in response", or the server refused (ApiError)
+            return None
+
+    async def get_message(self, chat_id, message_id):
+        message = await self._client.get_message(chat_id, message_id)
+        return message.model_dump() if message is not None else None
+
+    async def send_message(self, chat_id, text, reply_to=None) -> dict:
+        """Hands the original text to PyMax, which formats markdown itself. An error answer of the
+        server (`ApiError`) means MAX did not take the message: `NotSent`. Anything else (timeout,
+        lost connection, an answer PyMax cannot read) leaves the outcome unknown and propagates."""
+        try:
+            message = await self._client.send_message(chat_id, text, reply_to)
+        except ApiError:
+            raise NotSent() from None
+        return message.model_dump()
+
+    @staticmethod
+    def canonical(text):
+        """What PyMax makes of the text before sending: (clean text, formatting elements)."""
+        clean, elements = Formatter.format_markdown(text)
+        return clean, [e.model_dump() for e in elements]
 
     def _ended(self, task):
         if not task.cancelled() and task.exception() is not None:

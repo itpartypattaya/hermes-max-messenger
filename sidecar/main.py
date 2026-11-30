@@ -4,7 +4,7 @@ The data dir is the plugin's (`<hermes home>/plugin-data/max-messenger/`):
 - `session/session.db` (+ `-wal`, `-shm`): the PyMax session, made by `hermes max-messenger login`;
 - `account.json`: `{"account_id": ...}`, written by `login`; a restored session of another account
   is refused;
-- `journal.jsonl`: the send journal; `sidecar.sock`, `sidecar.lock`.
+- `journal.jsonl`: the send journal (`send.py`); `sidecar.sock`, `sidecar.lock`.
 Everything is the owner's only: the dir 0700, files 0600 (PyMax does not set modes itself).
 Exit codes: 0 stopped or already running, 75 lock timeout (systemd retries), 1 other failure.
 """
@@ -16,7 +16,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import journal, lifecycle, log, protocol, read, session
+from . import journal, lifecycle, log, protocol, read, send, session
 
 logger = logging.getLogger("max_messenger.sidecar.main")
 
@@ -57,7 +57,8 @@ def make_dispatcher(data_dir: Path):
         from .max_adapter import MaxAdapter  # PyMax is imported only when a session is restored
         return MaxAdapter(session_dir, **callbacks)
 
-    recovered = journal.Journal(data_dir / "journal.jsonl").recover()
+    sends = journal.Journal(data_dir / "journal.jsonl")
+    recovered = sends.recover()
     if recovered:
         logger.warning("journal: %d sends closed after a restart", len(recovered))
     conn = session.Connection(adapter_factory,
@@ -80,6 +81,7 @@ def make_dispatcher(data_dir: Path):
         return await status(args)
 
     reader = read.Reader(conn)
+    sender = send.Sender(conn, sends)
 
     async def close():
         for task in list(background):
@@ -88,7 +90,9 @@ def make_dispatcher(data_dir: Path):
 
     spawn(conn.start())
     return protocol.Dispatcher({"status": status, "reconnect": reconnect, "me": reader.me,
-                                "chats": reader.chats, "history": reader.history}, on_close=close)
+                                "chats": reader.chats, "history": reader.history,
+                                "prepare": sender.prepare, "send": sender.send, "cancel": sender.cancel,
+                                "outcome": sender.outcome}, on_close=close)
 
 
 def main(argv=None) -> int:

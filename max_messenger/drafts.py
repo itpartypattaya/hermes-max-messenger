@@ -1,10 +1,11 @@
 """Pending send drafts and approval evidence, in the memory of this Hermes process only.
 
-A Hermes restart drops both, so a confirmation never outlives the process that asked for it.
+The draft itself (its text, its chat) lives in the sidecar; the plugin keeps what the approval hook
+needs without any I/O: the id the sidecar gave, the session, the chat name and the text length.
+A Hermes restart drops all of it, so a confirmation never outlives the process that asked for it.
 One pending draft per session: a new draft supersedes the old one, so one approval can never
 confirm two messages.
 """
-import secrets
 import threading
 import time
 from dataclasses import dataclass
@@ -19,7 +20,8 @@ class Draft:
     draft_id: str
     session_key: str
     chat_id: int
-    text: str
+    title: Optional[str]
+    length: int
     created: float
     approved: bool = False
 
@@ -30,17 +32,21 @@ class Drafts:
         self._lock = threading.Lock()
         self._by_id: dict[str, Draft] = {}
 
-    def create(self, session_key: str, chat_id: int, text: str) -> Draft:
+    def create(self, session_key: str, draft_id: str, chat_id: int, title, length: int) -> Draft:
         with self._lock:
-            for old in [d for d in self._by_id.values() if d.session_key == session_key]:
-                del self._by_id[old.draft_id]
-            draft = Draft(secrets.token_hex(8), session_key, chat_id, text, self._clock())
-            self._by_id[draft.draft_id] = draft
+            self._drop_session(session_key)
+            draft = Draft(draft_id, session_key, chat_id, title, length, self._clock())
+            self._by_id[draft_id] = draft
             return draft
 
-    def drop(self, draft_id: str) -> None:
+    def drop_session(self, session_key: str) -> None:
+        """A new draft was asked for: the older ones of this session are gone in the sidecar too."""
         with self._lock:
-            self._by_id.pop(draft_id, None)
+            self._drop_session(session_key)
+
+    def _drop_session(self, session_key):
+        for old in [d for d in self._by_id.values() if d.session_key == session_key]:
+            del self._by_id[old.draft_id]
 
     def pending(self, draft_id: str, session_key: str) -> Optional[Draft]:
         """The live draft with this id in this session, or None (unknown, expired, other session)."""

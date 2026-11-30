@@ -55,6 +55,10 @@ class Journal:
         rec = self._last.get(key)
         return dict(rec) if rec is not None else None
 
+    def records(self) -> list:
+        """The last record of every key."""
+        return [dict(rec) for rec in self._last.values()]
+
     def record(self, key: str, state: str, **fields) -> dict:
         if not isinstance(key, str) or not 0 < len(key) <= 128:
             raise ValueError("key")

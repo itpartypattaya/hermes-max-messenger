@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Callable
 
-from . import gate
+from . import gate, preview
 from .drafts import Drafts
 
 BRIDGE_IDS_FILE = "bridge_probe.json"
@@ -45,9 +45,7 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
             kwargs=sorted(kwargs))
         if draft is None:
             return {"action": "block", "message": "MAX: this draft is unknown or expired. Create a new one."}
-        return {"action": "approve",
-                "message": f"MAX: send draft #{draft.draft_id[:6]} to chat {draft.chat_id} "
-                           f"({len(draft.text)} chars). Full text is in the message above.",
+        return {"action": "approve", "message": preview.card(draft.draft_id, draft.title, draft.length),
                 "rule_key": f"max_send:{draft.draft_id}"}
 
     def post_approval_response(pattern_key="", choice="", **kwargs):
