@@ -78,11 +78,15 @@ def _fail(status, **fields):
 
 
 def _elements(items) -> list:
-    """Formatting as comparable tuples: what `format_markdown` makes and what MAX keeps."""
+    """Formatting as comparable tuples: what `format_markdown` makes and what MAX keeps.
+
+    The start is `from_` in what `format_markdown` makes, but `from` (with `from_` None) in a message
+    read back from MAX (PyMax 2.5.0, seen live 30.11.2026).
+    """
     out = []
     for e in items or []:
         attributes = e.get("attributes") or {}
-        start = e.get("from_", e.get("from"))
+        start = e.get("from_") if e.get("from_") is not None else e.get("from")
         out.append((str(_code(e.get("type"))), start, e.get("length"), attributes.get("url")))
     return sorted(out, key=repr)
 

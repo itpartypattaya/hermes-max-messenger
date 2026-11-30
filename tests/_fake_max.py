@@ -5,8 +5,16 @@ attachments `url`/`token`, a message `sender`, `text`, `elements` (`type`, `from
 `attributes`), `link` (`type: REPLY`, `message`). PyMax formats markdown on the client
 (`format_markdown`) and the server keeps the clean text plus elements; the fake does the same with
 a tiny formatter: `*x*` → `x` + one STRONG element.
+An element read back from MAX is not shaped like one `format_markdown` makes (seen live 30.11.2026,
+the first live send): its start sits under `from` and `from_` is None (`Element.from_` has only a
+serialization alias, so parsing keeps the server's `from` as an extra field).
 """
 import asyncio
+
+
+def from_server(elements):
+    """Elements as `model_dump()` of a message read back from MAX."""
+    return [{**e, "from": e.get("from_"), "from_": None} for e in elements]
 
 ME = 1001
 PEER = 2002
@@ -104,7 +112,7 @@ class FakeMax:
         link = {"type": "REPLY", "chat_id": chat_id, "message": quoted} if quoted else None
         kept = message(self._next_id, self.stored_sender or ME, self.stored_text or clean,
                        link=None if self.drop_reply_link else link,
-                       elements=elements if self.stored_elements is None else self.stored_elements)
+                       elements=from_server(elements if self.stored_elements is None else self.stored_elements))
         kept["attaches"] = []
         if not self.lose_sent:
             self.store[(chat_id, kept["id"])] = kept
