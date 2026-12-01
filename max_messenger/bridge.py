@@ -6,16 +6,23 @@ gateway message) and from every `max_*` tool. It does the socket call in a threa
 message nor the tool waits for it. The hourly idle task calls `Sync.run()` too (Hermes runs idle
 tasks first about an hour after the gateway starts, so it is the fallback, not the main way).
 The token is read from Hermes secrets in the gateway and goes only to the sidecar socket.
+
+Voice summaries (`bridge.voice_summary`): the sidecar runs `hermes max-messenger voice-summary` for a
+long voice message, so it gets the path of `hermes` and the Hermes home of this gateway with the
+settings: the short process then uses this profile's speech-to-text, model and keys.
 """
 import logging
+import shutil
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 from . import client, gate
 
 EVERY = 600.0
 CALL_TIMEOUT = 2.0
+VOICE_MIN_SECONDS = 60
 TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
 logger = logging.getLogger("max_messenger.bridge")
 
@@ -30,6 +37,37 @@ def number(value):
         if body.isascii() and body.isdigit() and len(body) <= 20:
             return int(digits)
     return None
+
+
+def voice_settings(node) -> dict:
+    """`bridge.voice_summary`: None unless `enabled` is a real true."""
+    node = node if isinstance(node, dict) else {}
+    if node.get("enabled") is not True:
+        return None
+    minimum = node.get("min_seconds")
+    hermes = node.get("hermes")
+    return {"min_seconds": minimum if type(minimum) is int and minimum > 0 else VOICE_MIN_SECONDS,  # noqa: E721
+            "hermes": hermes.strip() if isinstance(hermes, str) and hermes.strip() else None}
+
+
+def find_hermes(override=None):
+    """The `hermes` to run: the owner's path (it must be a file), else PATH, else the installer's place."""
+    if override:
+        path = Path(override).expanduser()
+        return str(path) if path.is_file() else None
+    found = shutil.which("hermes")
+    if found:
+        return str(Path(found).absolute())
+    fallback = Path.home() / ".local" / "bin" / "hermes"
+    return str(fallback) if fallback.is_file() else None
+
+
+def hermes_home():
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:  # outside Hermes
+        return None
+    return str(get_hermes_home())
 
 
 def settings(get_config) -> dict:
@@ -51,7 +89,8 @@ def settings(get_config) -> dict:
             "allowed_user_ids": allowed,
             # who may hide and show senders (`!скрыть`): these, and everyone who may write to MAX
             "moderator_ids": allowed | gate.ids(node.get("moderator_ids", [])),
-            "contact_phone": node.get("contact_phone") is True}
+            "contact_phone": node.get("contact_phone") is True,
+            "voice_summary": voice_settings(node.get("voice_summary"))}
 
 
 def hermes_secret(name):
@@ -68,9 +107,11 @@ def _thread(fn):
 
 class Sync:
     def __init__(self, get_data_dir: Callable, get_config: Callable, *, get_secret=hermes_secret,
-                 call=client.call, clock=time.monotonic, spawn=None, log=lambda *a, **k: None):
+                 call=client.call, clock=time.monotonic, spawn=None, log=lambda *a, **k: None,
+                 find_hermes=find_hermes, get_home=hermes_home):
         self._get_data_dir, self._get_config = get_data_dir, get_config
         self._get_secret, self._call = get_secret, call
+        self._find_hermes, self._get_home = find_hermes, get_home
         self._clock, self._spawn, self._log = clock, spawn or _thread, log
         self._last = None
         self._lock = threading.Lock()
@@ -87,6 +128,13 @@ class Sync:
                 "group_ids": s["group_ids"], "contact_phone": s["contact_phone"], "token": token.strip()}
         if s["layout"] == "dm":
             del args["thread_id"]
+        voice = s["voice_summary"]
+        if voice:
+            hermes, home = self._find_hermes(voice["hermes"]), self._get_home()
+            if hermes and home:
+                args["voice_summary"] = {"min_seconds": voice["min_seconds"], "hermes": hermes, "hermes_home": home}
+            else:
+                self._log("voice_summary", status="hermes_not_found")
         return args, None
 
     def _send(self, args) -> str:

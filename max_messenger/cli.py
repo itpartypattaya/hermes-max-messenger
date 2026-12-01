@@ -34,6 +34,7 @@ COMMANDS = {
     "stop": "Stop the sidecar.",
     "status": "Show whether the sidecar is set up and running.",
     "reconnect": "Reconnect after the sidecar gave up reconnecting on its own.",
+    "voice-summary": "Two lines about a voice file for the bridge (the sidecar runs it, not people).",
 }
 NEXT = {
     "auth_required": "Nobody is signed in (or MAX ended the session). Run `hermes max-messenger stop`, "
@@ -49,19 +50,25 @@ def setup_argparse(subparser) -> None:
         parser = subs.add_parser(name, help=help_text)
         if name in ("setup", "logout"):
             parser.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
+        if name == "voice-summary":
+            parser.add_argument("--in", dest="in_path", required=True, help="The voice file (OGG).")
+            parser.add_argument("--out", dest="out_path", required=True, help="Where the JSON answer goes.")
 
 
 def _stdin_isatty() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
-def handle(args, get_data_dir: Callable[[], Path], *, run=None, isatty=None, ask=input) -> int:
+def handle(args, get_data_dir: Callable[[], Path], *, run=None, isatty=None, ask=input, voice=None) -> int:
+    """`voice`: the `voice-summary` handler, bound by `register()` to the host's model and redaction."""
     run = run or subprocess.run
     isatty = isatty or _stdin_isatty
     command = getattr(args, "max_command", None)
     if command not in COMMANDS:
         print("Usage: hermes max-messenger {" + ",".join(COMMANDS) + "}")
         return 2
+    if command == "voice-summary":
+        return voice(args)
     data_dir = Path(get_data_dir())
     if command == "status":
         return _status(data_dir)

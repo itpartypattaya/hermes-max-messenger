@@ -5,7 +5,8 @@ The data dir is the plugin's (`<hermes home>/plugin-data/max-messenger/`):
 - `account.json`: `{"account_id": ...}`, written by `login`; a restored session of another account
   is refused;
 - `journal.jsonl`: the send journal (`send.py`); `bridge.db` (+ `-wal`, `-shm`): what the bridge
-  posted (`links.py`); `sidecar.sock`, `sidecar.lock`.
+  posted (`links.py`); `voice-tmp/`: one folder per running voice summary (`voice_summary.py`);
+  `sidecar.sock`, `sidecar.lock`.
 Everything is the owner's only: the dir 0700, files 0600 (PyMax does not set modes itself).
 Exit codes: 0 stopped or already running, 75 lock timeout (systemd retries), 1 other failure.
 """
@@ -72,7 +73,8 @@ def make_dispatcher(data_dir: Path):
                               on_message=lambda message: incoming.on_message(message),
                               on_ready=lambda: incoming.on_ready())
     incoming = bridge.Bridge(conn, links.Links(data_dir / "bridge.db"), telegram_factory=telegram_factory,
-                             journal=sends, notices=[sends.last(key) for key in recovered])
+                             journal=sends, notices=[sends.last(key) for key in recovered],
+                             voice_dir=data_dir / "voice-tmp")
     background = set()
 
     def spawn(coro):
