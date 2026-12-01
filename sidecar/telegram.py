@@ -107,6 +107,11 @@ class Telegram:
             raise TelegramError(200)
         return thread_id
 
+    async def pin_chat_message(self, chat_id: int, message_id: int, disable_notification: bool = True):
+        """Pin a message; in a topic of a direct chat it is the topic's pinned message."""
+        await self._call("pinChatMessage", {"chat_id": chat_id, "message_id": message_id,
+                                            "disable_notification": disable_notification})
+
     async def get_file(self, file_id: str, max_bytes: int):
         """(the bytes, Telegram's file path) of a file a person sent the bot; at most `max_bytes`
         (a bot may fetch 20 MB). Anything else raises `TelegramError` (None: not reached)."""
