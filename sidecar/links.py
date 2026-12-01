@@ -11,8 +11,15 @@
 - `commands`: Telegram messages already taken as a command, so a second delivery changes nothing.
 - `state`: when the bridge was turned on for its topic (`enabled_at`, MAX milliseconds), so turning
   it on does not post the archive.
-Rows of `seen`, `posts` and `commands` older than 90 days are dropped on open. Ids and times only:
-no text, no names, no numbers.
+- `topics` (0.5.0, the bridge in a direct chat with the bot): the Telegram topic of each MAX chat. A
+  row is never dropped and never moved to another topic: a topic made again is a new row, and the
+  old one stays with `current = 0`, so the hook keeps a topic the bridge left from the model too.
+  One topic stands for one MAX chat (primary key), and a MAX chat has one current topic per chat
+  with the bot. `intro_message_id` is the first post of the topic (what goes from it to MAX).
+  The hook of the gateway and the guard plugin of an install read this table: its columns are a
+  contract (README).
+Rows of `seen`, `posts` and `commands` older than 90 days are dropped on open, `topics` never. Ids and
+times only: no text, no names, no numbers.
 
 A `bridge.db` of 0.3.0 has `seen` without `max_sender_id`: the column is added on open, old rows
 keep NULL there (their sender is asked from MAX when it is needed).
@@ -38,6 +45,52 @@ def _lookup(db, tg_chat_id, tg_message_id, now):
 
 def _open_read(path, timeout):
     return sqlite3.connect(f"{Path(path).as_uri()}?mode=rw", uri=True, timeout=timeout)
+
+
+class Unavailable(Exception):
+    """The bridge database cannot be read, or has no `topics`: the caller keeps topics closed."""
+
+
+def dm_lookup(path, tg_chat_id: int, thread_id, reply_to, quote_thread, *, timeout: float = 0.5) -> dict:
+    """What the bridge knows about a message in its direct chat, for the hook. Read-only, never creates
+    the file. `{"topic": {"max_chat_id", "current"} or None, "quote": None or {"kind": "message",
+    "max_chat_id", "max_message_id"} / {"kind": "post"} / {"kind": "thread", "max_chat_id"}, "quote_topic_chat":
+    the MAX chat of the bridge topic the quoted message sits in, or None}`:
+    the quote is the bridge's when the quoted message sits in a bridge topic, or is a post of the
+    bridge (kept 90 days). Raises `Unavailable` when the file is missing, unreadable or has no `topics`.
+    """
+    if not Path(path).exists():
+        raise Unavailable("missing")
+    try:
+        db = _open_read(path, timeout)  # mode=rw: a WAL database needs its -shm; never creates the file
+        try:
+            has = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'topics'").fetchone()
+            if not has:
+                raise Unavailable("no_topics")
+            topic = _topic_row(db, tg_chat_id, thread_id) if thread_id is not None else None
+            # the quoted message itself first (a post of a person, an answer of the bot), its topic last:
+            # every message quoted inside a topic carries that topic's id
+            quote = None
+            if reply_to is not None:
+                found = _lookup(db, tg_chat_id, reply_to, time.time())
+                if found is not None:
+                    quote = {"kind": "message", **found}
+                elif db.execute(_POST, (tg_chat_id, reply_to, time.time() - KEEP_SECONDS)).fetchone():
+                    quote = {"kind": "post"}
+            row = _topic_row(db, tg_chat_id, quote_thread) if quote_thread is not None else None
+            if quote is None and row is not None:
+                quote = {"kind": "thread", "max_chat_id": row["max_chat_id"]}
+            return {"topic": topic, "quote": quote, "quote_topic_chat": None if row is None else row["max_chat_id"]}
+        finally:
+            db.close()
+    except sqlite3.Error as exc:
+        raise Unavailable(type(exc).__name__) from exc
+
+
+def _topic_row(db, tg_chat_id, thread_id):
+    row = db.execute("SELECT max_chat_id, current FROM topics WHERE tg_chat_id = ? AND thread_id = ?",
+                     (tg_chat_id, thread_id)).fetchone()
+    return {"max_chat_id": row[0], "current": bool(row[1])} if row else None
 
 
 def find(path, tg_chat_id: int, tg_message_id: int, *, timeout: float = 0.5):
@@ -100,6 +153,11 @@ class Links:
         db.execute("CREATE TABLE IF NOT EXISTS commands (tg_chat_id INTEGER NOT NULL, tg_message_id INTEGER NOT NULL, "
                    "created REAL NOT NULL, PRIMARY KEY (tg_chat_id, tg_message_id))")
         db.execute("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS topics (tg_chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, "
+                   "max_chat_id INTEGER NOT NULL, current INTEGER NOT NULL, intro_message_id INTEGER, "
+                   "created REAL NOT NULL, PRIMARY KEY (tg_chat_id, thread_id))")
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS topics_current ON topics (tg_chat_id, max_chat_id) "
+                   "WHERE current = 1")
         old = self._clock() - KEEP_SECONDS
         for table in ("seen", "posts", "commands"):
             db.execute(f"DELETE FROM {table} WHERE created < ?", (old,))  # noqa: S608 - fixed names
@@ -170,6 +228,40 @@ class Links:
             db.execute("ROLLBACK")
             raise
         return "changed" if changed else "unchanged"
+
+    # -- topics of the direct chat (0.5.0) --------------------------------------------------
+    def add_topic(self, tg_chat_id: int, thread_id: int, max_chat_id: int):
+        """The new current topic of a MAX chat; the one it had stays, no longer current."""
+        db = self._db
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute("UPDATE topics SET current = 0 WHERE tg_chat_id = ? AND max_chat_id = ?",
+                       (tg_chat_id, max_chat_id))
+            db.execute("INSERT INTO topics VALUES (?, ?, ?, 1, NULL, ?)",
+                       (tg_chat_id, thread_id, max_chat_id, self._clock()))
+            db.execute("COMMIT")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+
+    def topic_of(self, tg_chat_id: int, max_chat_id: int):
+        """The current topic of a MAX chat: `{"thread_id", "intro_message_id"}`, or None."""
+        row = self._db.execute("SELECT thread_id, intro_message_id FROM topics WHERE tg_chat_id = ? AND "
+                               "max_chat_id = ? AND current = 1", (tg_chat_id, max_chat_id)).fetchone()
+        return {"thread_id": row[0], "intro_message_id": row[1]} if row else None
+
+    def chat_of(self, tg_chat_id: int, thread_id: int):
+        """The MAX chat a topic stands for: `{"max_chat_id", "current"}`, or None."""
+        return _topic_row(self._db, tg_chat_id, thread_id)
+
+    def current_chats(self, tg_chat_id: int) -> list:
+        """The MAX chats with a current topic in this Telegram chat, oldest topic first."""
+        return [r[0] for r in self._db.execute("SELECT max_chat_id FROM topics WHERE tg_chat_id = ? AND current = 1 "
+                                               "ORDER BY created", (tg_chat_id,))]
+
+    def set_intro(self, tg_chat_id: int, thread_id: int, message_id: int):
+        self._db.execute("UPDATE topics SET intro_message_id = ? WHERE tg_chat_id = ? AND thread_id = ?",
+                         (message_id, tg_chat_id, thread_id))
 
     # -- state -----------------------------------------------------------------------------
     def get(self, key: str):

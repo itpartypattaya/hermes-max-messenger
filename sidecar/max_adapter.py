@@ -17,17 +17,32 @@ import logging
 from pathlib import Path
 
 from pymax import ExtraConfig, WebClient
-from pymax.exceptions import ApiError, PyMaxError
+from pymax.exceptions import ApiError, PyMaxError, UploadError
+from pymax.files import File, Photo, Video, Voice
 from pymax.formatting.markdown import Formatter
 from pymax.protocol.enums import Opcode
 
-from .contract import AuthRequired, NotSent
+from .contract import AuthRequired, NotSent, NotUploaded
 
 log = logging.getLogger("max_messenger.sidecar.adapter")
 SESSION_NAME = "session.db"
 # What PyMax 2.5.0 itself treats as a revoked login token (`App._is_invalid_login_token_error`).
 _REVOKED = ("FAIL_LOGIN_TOKEN", "FAIL_LOGOUT_ALL")
 
+
+
+def _attachment(item):
+    """A PyMax file of an attachment the bridge sends (0.5.0): a Telegram audio file goes as a file."""
+    kind, data, name = item["kind"], item["data"], item.get("name") or "file"
+    if kind == "photo":
+        return Photo(data, name=name)
+    if kind == "video":
+        return Video(data, name=name)
+    if kind == "voice":
+        if item.get("duration") is None:
+            raise NotUploaded()
+        return Voice(data, name=name, duration=item["duration"])
+    return File(data, name=name)
 
 class _RestoreOnly:
     """AuthFlow that never signs in: PyMax calls it only when there is no saved session."""
@@ -118,12 +133,26 @@ class MaxAdapter:
         message = await self._client.get_message(chat_id, message_id)
         return message.model_dump() if message is not None else None
 
-    async def send_message(self, chat_id, text, reply_to=None) -> dict:
+    async def send_message(self, chat_id, text, reply_to=None, attachment=None) -> dict:
         """Hands the original text to PyMax, which formats markdown itself. An error answer of the
         server (`ApiError`) means MAX did not take the message: `NotSent`. Anything else (timeout,
-        lost connection, an answer PyMax cannot read) leaves the outcome unknown and propagates."""
+        lost connection, an answer PyMax cannot read) leaves the outcome unknown and propagates.
+
+        `attachment` (0.5.0): `{"kind", "data", "name", "duration"}`. PyMax 2.5.0 uploads it inside
+        `send_message`, before the message goes (`MessageService._upload_attachments`), and wraps any
+        failure of the upload in `UploadError`: then the message was not sent (`NotUploaded`). A voice
+        needs its length, or PyMax asks TinyTag, which the venv does not have."""
+        if attachment is None:
+            try:
+                message = await self._client.send_message(chat_id, text, reply_to)
+            except ApiError:
+                raise NotSent() from None
+            return message.model_dump()
         try:
-            message = await self._client.send_message(chat_id, text, reply_to)
+            message = await self._client.send_message(chat_id, text or None, reply_to,
+                                                      attachments=[_attachment(attachment)])
+        except UploadError:
+            raise NotUploaded() from None
         except ApiError:
             raise NotSent() from None
         return message.model_dump()

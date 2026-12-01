@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from .contract import NotSent
+from .contract import NotSent, NotUploaded
 
 logger = logging.getLogger("max_messenger.sidecar.send")
 
@@ -91,12 +91,18 @@ def _elements(items) -> list:
     return sorted(out, key=repr)
 
 
+ATTACH_TYPES = {"photo": "PHOTO", "document": "FILE", "audio": "FILE", "video": "VIDEO", "voice": "AUDIO"}
+
+
 async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, account_id, timeout,
-                  fields, track=lambda state, message_id: None, label=None):
+                  fields, track=lambda state, message_id: None, label=None, attachment=None):
     """Send one message at most once and check it; the final state and the MAX message id.
 
     Used by agent sends (`Sender`) and bridge replies. Every state is on disk before the next step;
     `fields` go into each journal record (the source, Telegram ids); `track(state, id)` follows them.
+    `attachment` (bridge, 0.5.0): `{"kind", "data", "name", "duration"}`, uploaded by PyMax inside the
+    send; MAX not taking it means not sent (`NotUploaded`), and the send is checked only when the
+    message read back has an attachment of that kind.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -110,7 +116,13 @@ async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, 
 
     step("started")
     try:
-        sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to), timeout=timeout)
+        if attachment is None:
+            sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to), timeout=timeout)
+        else:
+            sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to, attachment=attachment),
+                                          timeout=timeout)
+    except NotUploaded:
+        return step("failed_before_send", reason="file_failed")
     except NotSent:
         return step("failed_before_send", reason="max_refused")
     except Exception as exc:  # timeout, lost connection, a response PyMax could not read
@@ -127,13 +139,15 @@ async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, 
         logger.warning("send %s: read back failed (%s)", label, type(exc).__name__)
         back = None
     if _matches(back, chat_id=chat_id, reply_to=reply_to, canonical=canonical, account_id=account_id,
-                message_id=message_id):
+                message_id=message_id, attach=None if attachment is None else ATTACH_TYPES[attachment["kind"]]):
         return step("sent_verified", message_id)
     return step("sent_unverified", message_id, reason="mismatch" if back else "not_read_back")
 
 
-def _matches(back, *, chat_id, reply_to, canonical, account_id, message_id) -> bool:
+def _matches(back, *, chat_id, reply_to, canonical, account_id, message_id, attach=None) -> bool:
     if not back:
+        return False
+    if attach is not None and attach not in {str(_code(a.get("type"))) for a in back.get("attaches") or []}:
         return False
     text, elements = canonical
     link = back.get("link") or {}

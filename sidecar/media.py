@@ -8,6 +8,7 @@ The URL is a secret while it lives: nothing here logs it, and a failure carries 
 Only https; a redirect or any answer but 200 is a failure; reading stops at `limit` bytes whether or
 not the server says the size. aiohttp comes with the sidecar venv and is imported only when used.
 """
+import struct
 from urllib.parse import urlsplit
 
 LIMIT = 10 * 1024 * 1024  # an hour of voice; Telegram takes voice files up to 50 MB from a bot
@@ -54,3 +55,13 @@ async def fetch(url, *, limit: int = LIMIT, timeout: float = TIMEOUT, session_fa
         raise
     except Exception as exc:  # network, timeout, TLS: the text may quote the URL, keep only the type
         raise MediaError(type(exc).__name__) from None
+
+
+def ogg_seconds(data: bytes):
+    """The length in whole seconds of an Ogg/Opus voice message (Telegram's voice notes), from the
+    granule position of its last page (48 kHz samples), or None when the bytes are not Ogg."""
+    at = data.rfind(b"OggS")
+    if at < 0 or len(data) < at + 14:
+        return None
+    granule = struct.unpack_from("<q", data, at + 6)[0]
+    return max(1, round(granule / 48000)) if granule > 0 else None

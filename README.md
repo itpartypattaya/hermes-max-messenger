@@ -125,6 +125,56 @@ bridge:
   way. Edits and deletions are not mirrored. MAX "muted" chats are mirrored too: PyMax does not
   report muting.
 
+### Bridge in a direct chat with the bot (0.5.0)
+With a positive `chat_id` (the id of a person, which is the id of their direct chat with the Hermes
+bot) and no `thread_id`, the bridge lives in that direct chat, one topic per MAX chat. The bot needs
+Threaded Mode (BotFather); the person may make topics of their own: those stay conversations with
+the agent.
+
+```yaml
+bridge:
+  enabled: true
+  chat_id: "…"              # a person's Telegram id: their direct chat with the bot
+  thread_id: ""
+  allowed_user_ids: ["…"]   # that person
+```
+
+- **Topics.** Turning it on opens a topic for every MAX dialog with messages in the last 14 days
+  (not for hidden people, not for the chat with yourself), with one first post each and no archive; a
+  new person or a group from `group_ids` gets a topic with their first message. A topic is named after
+  the person (a namesake gets the end of an id), a group as "👥 title". Every post of a MAX chat — its
+  messages, voice messages, answers to commands, outcomes — goes to its topic, never to the chat
+  without a topic. After a gap, a chat with more than the bridge reads says so in its topic. A topic
+  Telegram refuses (deleted, closed) is made again once; a chat whose topic cannot be made waits
+  10 minutes without holding the others (`max_status` counts them); three such chats in a row stop
+  the bridge until new settings.
+- **Anything the person writes in a topic goes to that MAX chat**, no reply needed: text, a photo, a
+  file, a video, a voice message (as a voice message), a forward (marked "Переслано от …"). Not:
+  stickers, round videos, GIFs, contacts, locations, polls, albums, several messages glued together,
+  a quote of another chat, a line starting with "!" or "/". A file is fetched from Telegram (20 MB at
+  most) and uploaded to MAX; a send counts as checked only when MAX has the attachment too.
+- **The model never sees a bridge topic.** The hook takes (`skip`) every message in a topic of the
+  bridge whatever `enabled` says, a reply quoting a message from MAX wherever it is typed, and every
+  topic of that direct chat when it cannot read `bridge.db`; the rest of the chat flows to the agent.
+- The plugin hands these settings to the sidecar by `bridge_configure_dm`; a sidecar of 0.4 does not
+  know that operation, so it never posts into a direct chat, and `bridge_configure` of 0.5.0 refuses a
+  direct chat. Roll back by setting `enabled: false` first.
+
+#### `topics` in `bridge.db`: a contract for guards
+An install may add its own guard plugin that keeps bridge topics from the model even when this plugin
+is not loaded. It reads `<hermes home>/plugin-data/max-messenger/bridge.db`, never writes to it:
+
+| column | meaning |
+|---|---|
+| `tg_chat_id`, `thread_id` | the Telegram direct chat and topic; primary key: one topic stands for one MAX chat |
+| `max_chat_id` | the MAX chat of the topic |
+| `current` | 1 for the topic the bridge posts to now; 0 for a topic it made again (kept: it still holds MAX messages) |
+| `intro_message_id`, `created` | the first post of the topic; when the row was made |
+
+Rows are never dropped. The rule for a guard: a message whose topic is a row of `topics` (any
+`current`), or that quotes a message from such a topic → `skip`; `bridge.db` missing, unreadable or
+without `topics` → `skip` for any topic of that chat.
+
 ## Commands
 Run them yourself in a terminal on the Hermes machine. The order for service commands is
 `stop → setup | login | logout → start`.

@@ -28,7 +28,7 @@ from typing import Callable
 
 from ..sidecar import links
 from . import bridge as bridge_settings
-from . import client, gate, notice, preview
+from . import client, dm, gate, notice, preview
 from .drafts import Drafts
 
 BRIDGE_DB = "bridge.db"
@@ -138,9 +138,20 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
             except Exception as exc:  # kick never raises; this guards the hook that sees every message
                 log("bridge_kick_error", error_type=type(exc).__name__)
         bridge = bridge_settings.settings(get_config)
+        source = getattr(event, "source", None)
+        if bridge["layout"] == "dm":  # the rule of the direct chat holds whatever `enabled` says
+            if str(getattr(source, "chat_id", "")) != str(bridge["chat_id"]):
+                return None
+            try:
+                return dm.handle(event, bridge, data_dir=get_data_dir(), call=call, notify=notify, sync=sync,
+                                 log=log)
+            except Exception as exc:  # Hermes hands a message to the model when a hook raises
+                log("bridge_dm_error", error_type=type(exc).__name__)
+                if getattr(source, "thread_id", None) or getattr(event, "reply_to_message_id", None):
+                    return SKIP
+                return None
         if not bridge["enabled"]:
             return None
-        source = getattr(event, "source", None)
         thread = "" if bridge["thread_id"] is None else str(bridge["thread_id"])
         if (str(getattr(source, "chat_id", "")) != str(bridge["chat_id"])
                 or str(getattr(source, "thread_id", "") or "") != thread):

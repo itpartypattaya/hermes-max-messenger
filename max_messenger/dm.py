@@ -1,0 +1,261 @@
+"""The bridge hook in a direct chat with the bot (0.5.0): one topic per MAX chat.
+
+`bridge.chat_id` positive means the bridge lives in the direct chat of that person with the bot. The
+sidecar opens a topic there for each MAX chat (`topics` in `bridge.db`); every other topic of the
+chat is the person's own conversation with the agent. For a message of that chat, whatever
+`bridge.enabled` says:
+- in a bridge topic (current, or one the bridge replaced) → `skip`: it never reaches the model. What
+  the person sent goes to the sidecar (`bridge_say`), or the person gets a short answer why not;
+- a reply quoting a message from MAX (a bridge post, or anything from a bridge topic), typed anywhere
+  else → `skip`, so the quote never reaches the model either;
+- `bridge.db` missing, unreadable or without `topics` → `skip` for every topic of the chat (the hook
+  cannot tell a bridge topic from an own one), and for a reply anywhere; the chat without a topic
+  and without a reply flows on;
+- anything else → None, the agent answers as usual.
+Everything after the chat matched runs inside `try`: Hermes hands a message to the model when a hook
+raises, so a failure answers `skip` for a message in a topic or with a reply.
+
+What goes to MAX is the person's own message (`raw_message`), not what the Telegram adapter of Hermes
+0.23.4 made of it: a reply to a post with media gets that media into `media_urls` and a note with a
+cache path into the text; a document gets its text put in front of the caption (the caption alone
+kept in `_telegram_caption_text`); a text sent right before a photo is joined to the photo's caption
+(the event is the photo); texts sent close together are glued into one event whose `raw_message` is
+the first, with all typed texts in `_telegram_typed_text`; photos sent close together are glued too,
+without an album id. Answers of the hook go to the topic the person wrote in, never to the chat
+without a topic.
+"""
+from pathlib import Path
+
+from ..sidecar import links
+
+BRIDGE_DB = "bridge.db"
+CALL_TIMEOUT = 2.0
+SKIP = {"action": "skip", "reason": "max_bridge"}
+TYPED_ATTR = "_telegram_typed_text"
+CAPTION_ATTR = "_telegram_caption_text"
+SENDABLE = ("photo", "document", "video", "voice", "audio")
+NOT_SENDABLE = ("sticker", "video_note", "animation", "contact", "location", "venue", "poll", "dice", "game")
+MEDIA = SENDABLE + NOT_SENDABLE
+COMMANDS = {"!скрыть": ("hide", False), "!блок": ("hide", True), "!вернуть": ("unhide", False)}
+TAKEN = {"accepted", "duplicate", "refused", "not_a_bridge_thread"}
+COMMAND_TAKEN = {"done", "duplicate", "unknown_sender", "not_a_bridge_message"}
+
+UNAVAILABLE = "❌ Сообщение не обработано: служебная база недоступна. Повторите через минуту."
+DISABLED = "❌ Мост в MAX выключен, сообщение не ушло."
+REPLACED = "❌ Эта ветка заменена новой: пишите собеседнику в новой ветке. Отсюда в MAX ничего не ушло."
+QUOTED_MAX = "ℹ️ Это ответ на сообщение из MAX — ассистент его не получил. Отвечайте человеку в его ветке."
+HINT = ("❓ Сообщения с «!» в MAX не уходят. Команды — ответом на сообщение человека: !скрыть — больше не "
+        "показывать его в мосте, !вернуть — показывать снова.")
+SLASH = "ℹ️ Команды ассистента — в его темах. Отсюда в MAX ничего не ушло."
+NOT_THIS = "❌ Такое в MAX не уходит (стикеры, кружки, гифки, контакты, геопозиция, опросы)."
+ONE_BY_ONE = "❌ Не отправлено: несколько сообщений или файлов склеились. Отправьте их по одному."
+FORWARD_GLUED = "❌ Не отправлено: пересылайте по одному сообщению, без комментария."
+COPY = "❌ Сообщение бота не пересылается в MAX: скопируйте текст и отправьте его."
+OTHER_CHAT = "❌ Не отправлено: это цитата из переписки с другим человеком."
+UNREADABLE = "❌ Не отправлено: не получилось разобрать сообщение. Отправьте его ещё раз отдельно."
+NOT_SENT = "❌ Не отправлено: мост в MAX сейчас не работает. Повторите позже."
+NOT_READY = "❌ Не отправлено: мост в MAX ещё запускается. Повторите через минуту."
+UNKNOWN = "⚠️ Статус неизвестен: проверьте в MAX, ушло ли сообщение, прежде чем повторять."
+COMMAND_NOT_DONE = "❌ Команда не выполнена: мост в MAX сейчас не работает. Повторите позже."
+COMMAND_NOT_READY = "❌ Команда не выполнена: мост в MAX ещё запускается. Повторите через минуту."
+
+
+def _number(value):
+    from .bridge import number
+    return number(value)
+
+
+def _media_of(message) -> dict:
+    """The kinds of media a Telegram message carries itself."""
+    return {kind: getattr(message, kind, None) for kind in MEDIA if getattr(message, kind, None) is not None}
+
+
+def _file(kind, value) -> dict:
+    item = value[-1] if kind == "photo" and isinstance(value, (list, tuple)) and value else value
+    return {"kind": kind, "file_id": getattr(item, "file_id", None), "size": getattr(item, "file_size", None)}
+
+
+def _forward_line(origin):
+    """("Переслано от …", from a bot): who a forwarded message is from, as Telegram tells it."""
+    user = getattr(origin, "sender_user", None)
+    if user is not None:
+        name = " ".join(p for p in (getattr(user, "first_name", None), getattr(user, "last_name", None)) if p)
+        return (f"Переслано от {name}" if name else "Переслано"), getattr(user, "is_bot", False) is True
+    chat = getattr(origin, "sender_chat", None) or getattr(origin, "chat", None)
+    name = getattr(chat, "title", None) if chat is not None else getattr(origin, "sender_user_name", None)
+    return (f"Переслано от {name}" if name else "Переслано"), False
+
+
+def handle(event, bridge, *, data_dir, call, notify, sync, log):
+    """The hook's answer for a message of the bridge's direct chat (see the module docstring)."""
+    source = getattr(event, "source", None)
+    thread = _number(getattr(source, "thread_id", None))
+    reply_to = _number(getattr(event, "reply_to_message_id", None))
+    try:
+        raw = getattr(event, "raw_message", None)
+        quote = getattr(raw, "reply_to_message", None) if raw is not None else None
+        quote_thread = _number(getattr(quote, "message_thread_id", None)) if quote is not None else None
+        # the message itself settles what the event left out; when the two disagree, nothing is sent
+        raw_thread = _number(getattr(raw, "message_thread_id", None)) if raw is not None else None
+        if thread is None:
+            thread = raw_thread
+        elif raw_thread is not None and raw_thread != thread:
+            log("bridge_dm", status="thread_mismatch")
+            return SKIP
+        if reply_to is None and quote is not None:
+            reply_to = _number(getattr(quote, "message_id", None))
+        try:
+            found = links.dm_lookup(Path(data_dir) / BRIDGE_DB, bridge["chat_id"], thread, reply_to, quote_thread)
+        except links.Unavailable as exc:
+            log("bridge_dm", status="db_unavailable", why=str(exc))
+            if thread is None and reply_to is None:
+                return None
+            if thread is not None:
+                notify(bridge, _number(getattr(event, "message_id", None)), UNAVAILABLE, thread)
+            return SKIP
+        topic, quote_info, quote_chat = found["topic"], found["quote"], found.get("quote_topic_chat")
+        message_id = _number(getattr(event, "message_id", None))
+        if topic is None:
+            if quote_info is None:
+                return None
+            log("bridge_dm", status="quoted_max")
+            if thread is not None and message_id is not None:
+                notify(bridge, message_id, QUOTED_MAX, thread)
+            return SKIP
+        try:
+            _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_id, reply_to, bridge,
+                      data_dir=data_dir, call=call, notify=notify, sync=sync, log=log)
+        except Exception as exc:  # the person thinks it went: say it did not
+            log("bridge_dm_error", error_type=type(exc).__name__)
+            if message_id is not None:
+                notify(bridge, message_id, UNREADABLE, thread)
+    except Exception as exc:  # fail closed: see the module docstring
+        log("bridge_dm_error", error_type=type(exc).__name__)
+        if thread is None and reply_to is None:
+            return None
+    return SKIP
+
+
+def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_id, reply_to, bridge, *, data_dir, call, notify,
+              sync, log):
+    """A message in a bridge topic: to MAX, or a short answer why not. Its outcome is `skip` anyway."""
+    def say(text):
+        if message_id is not None:
+            notify(bridge, message_id, text, thread)
+
+    if not topic["current"]:
+        log("bridge_dm", status="replaced_topic")
+        return say(REPLACED)
+    if quote_chat is not None and quote_chat != topic["max_chat_id"]:  # a quote from another bridge topic
+        log("bridge_dm", status="other_chat_quote")
+        return say(OTHER_CHAT)
+    if raw is None:
+        log("bridge_dm", status="no_raw_message")
+        return say(UNREADABLE)
+    own_media = _media_of(raw)
+    own_text = raw.text if isinstance(getattr(raw, "text", None), str) else ""
+    caption = raw.caption if isinstance(getattr(raw, "caption", None), str) else ""
+    typed = getattr(event, TYPED_ATTR, None)
+    event_text = str(getattr(event, "text", "") or "")
+    if not own_media and not own_text.strip() and not event_text.strip():
+        log("bridge_dm", status="empty")
+        return None
+    if not bridge["enabled"]:
+        log("bridge_dm", status="disabled")
+        return say(DISABLED)
+    user_id = str(getattr(getattr(event, "source", None), "user_id", "") or "")
+    if user_id not in bridge["allowed_user_ids"] or message_id is None:
+        log("bridge_dm", status="not_allowed")
+        return None
+
+    if own_media:
+        # the caption to MAX: a document's own caption (its text is in front of `event.text`), else the
+        # event text when no quoted media put a cache note into it, else the message's own caption
+        if CAPTION_ATTR in getattr(event, "__dict__", {}):
+            text = str(event.__dict__[CAPTION_ATTR] or "")
+        elif quote is not None and _media_of(quote):
+            text = caption
+        else:
+            text = event_text
+        glued = False
+    else:
+        if isinstance(typed, str):
+            text = typed
+            glued = typed.strip() != own_text.strip()
+        else:
+            text = own_text
+            if event_text.strip() != own_text.strip():
+                log("bridge_dm", status="glued_unclear")
+                return say(ONE_BY_ONE)
+            glued = False
+    lines = text.splitlines()
+    if any(line.lstrip().startswith("!") for line in lines):
+        return _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user_id, data_dir=data_dir, call=call,
+                        say=say, sync=sync, log=log)
+    if any(line.lstrip().startswith("/") for line in lines):
+        log("bridge_dm", status="slash")
+        return say(SLASH)
+    if any(kind in NOT_SENDABLE for kind in own_media):
+        log("bridge_dm", status="not_sendable")
+        return say(NOT_THIS)
+    if own_media and (getattr(raw, "media_group_id", None)
+                      or len(getattr(event, "media_urls", None) or ()) > 1 + bool(quote is not None and _media_of(quote))):
+        log("bridge_dm", status="several_files")
+        return say(ONE_BY_ONE)
+    origin = getattr(raw, "forward_origin", None)
+    if origin is not None:
+        if glued:
+            log("bridge_dm", status="forward_glued")
+            return say(FORWARD_GLUED)
+        line, from_bot = _forward_line(origin)
+        if from_bot:
+            log("bridge_dm", status="forward_from_bot")
+            return say(COPY)
+        text = f"{line}\n{text}" if text else line
+    target = None
+    if quote_info is not None and quote_info["kind"] == "message":
+        if quote_info["max_chat_id"] != topic["max_chat_id"]:
+            log("bridge_dm", status="other_chat_quote")
+            return say(OTHER_CHAT)
+        target = None if glued else _number(getattr(quote, "message_id", None))
+    elif quote_info is not None and quote_info["kind"] == "thread" and quote_info["max_chat_id"] != topic["max_chat_id"]:
+        log("bridge_dm", status="other_chat_quote")
+        return say(OTHER_CHAT)
+    file = None
+    if own_media:
+        kind = next(k for k in SENDABLE if k in own_media)
+        file = _file(kind, own_media[kind])
+    args = {"tg_chat_id": bridge["chat_id"], "thread_id": thread, "tg_message_id": message_id, "text": text,
+            "reply_to": target, "file": file}
+    answer = call(data_dir, "bridge_say", args, CALL_TIMEOUT)
+    status = answer.get("status") if isinstance(answer, dict) else None
+    log("bridge_say", status=status, file=None if file is None else file["kind"])
+    if status in TAKEN:
+        return None
+    if status == "bridge_not_ready" and sync is not None:
+        sync.kick(force=True)
+    say(NOT_READY if status == "bridge_not_ready" else UNKNOWN if status in ("sidecar_timeout", "sidecar_lost")
+        else NOT_SENT)
+
+
+def _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user_id, *, data_dir, call, say, sync, log):
+    """`!…` in a bridge topic: a known command as a reply to a message of a person of this chat goes to
+    the sidecar; anything else gets a hint. Nothing goes to MAX."""
+    known = COMMANDS.get(text.strip().lower())
+    ours = quote_info is not None and (
+        (quote_info["kind"] == "message" and quote_info["max_chat_id"] == topic["max_chat_id"])
+        or quote_info["kind"] == "post")
+    if known is None or not ours or user_id not in bridge["moderator_ids"]:
+        log("bridge_command", status="hint")
+        return say(HINT)
+    command, block = known
+    args = {"tg_chat_id": bridge["chat_id"], "thread_id": thread, "tg_message_id": message_id,
+            "reply_to": reply_to, "command": command, "block": block}
+    answer = call(data_dir, "bridge_command", args, CALL_TIMEOUT)
+    status = answer.get("status") if isinstance(answer, dict) else None
+    log("bridge_command", status=status, command=command)
+    if status in COMMAND_TAKEN:
+        return None
+    if status == "bridge_not_ready" and sync is not None:
+        sync.kick(force=True)
+    say(COMMAND_NOT_READY if status == "bridge_not_ready" else COMMAND_NOT_DONE)

@@ -32,14 +32,16 @@ class Notifier:
     def __init__(self, get_secret, *, post=_post, spawn=_thread):
         self._get_secret, self._post, self._spawn = get_secret, post, spawn
 
-    def __call__(self, bridge: dict, reply_to: int, text: str):
-        """Answer `reply_to` in the bridge topic with `text`. Never raises."""
+    def __call__(self, bridge: dict, reply_to: int, text: str, thread_id=None):
+        """Answer `reply_to` with `text` in the bridge topic, or in `thread_id` (a topic of the direct
+        chat, 0.5.0). Never raises."""
         try:
             token = self._get_secret(TOKEN_NAME)  # the secret scope is the caller's: read it here
             if not isinstance(token, str) or not token.strip():
                 logger.warning("max-messenger bridge notice: no bot token")
                 return
-            body = message_payload(bridge["chat_id"], text, bridge["thread_id"], reply_to)
+            body = message_payload(bridge["chat_id"], text, bridge["thread_id"] if thread_id is None else thread_id,
+                                   reply_to)
 
             def send():
                 try:
