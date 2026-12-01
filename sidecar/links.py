@@ -158,6 +158,8 @@ class Links:
                    "created REAL NOT NULL, PRIMARY KEY (tg_chat_id, thread_id))")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS topics_current ON topics (tg_chat_id, max_chat_id) "
                    "WHERE current = 1")
+        if "card_message_id" not in {row[1] for row in db.execute("PRAGMA table_info(topics)")}:  # a db of 0.5.0
+            db.execute("ALTER TABLE topics ADD COLUMN card_message_id INTEGER")
         old = self._clock() - KEEP_SECONDS
         for table in ("seen", "posts", "commands"):
             db.execute(f"DELETE FROM {table} WHERE created < ?", (old,))  # noqa: S608 - fixed names
@@ -237,7 +239,8 @@ class Links:
         try:
             db.execute("UPDATE topics SET current = 0 WHERE tg_chat_id = ? AND max_chat_id = ?",
                        (tg_chat_id, max_chat_id))
-            db.execute("INSERT INTO topics VALUES (?, ?, ?, 1, NULL, ?)",
+            db.execute("INSERT INTO topics (tg_chat_id, thread_id, max_chat_id, current, intro_message_id, created) "
+                       "VALUES (?, ?, ?, 1, NULL, ?)",
                        (tg_chat_id, thread_id, max_chat_id, self._clock()))
             db.execute("COMMIT")
         except BaseException:
@@ -245,10 +248,20 @@ class Links:
             raise
 
     def topic_of(self, tg_chat_id: int, max_chat_id: int):
-        """The current topic of a MAX chat: `{"thread_id", "intro_message_id"}`, or None."""
-        row = self._db.execute("SELECT thread_id, intro_message_id FROM topics WHERE tg_chat_id = ? AND "
-                               "max_chat_id = ? AND current = 1", (tg_chat_id, max_chat_id)).fetchone()
-        return {"thread_id": row[0], "intro_message_id": row[1]} if row else None
+        """The current topic of a MAX chat: `{"thread_id", "intro_message_id", "card_message_id"}`, or None.
+        `card_message_id`: the pinned card of the person (0.5.2); 0 for a topic without one (a group)."""
+        row = self._db.execute("SELECT thread_id, intro_message_id, card_message_id FROM topics WHERE tg_chat_id = ? "
+                               "AND max_chat_id = ? AND current = 1", (tg_chat_id, max_chat_id)).fetchone()
+        return {"thread_id": row[0], "intro_message_id": row[1], "card_message_id": row[2]} if row else None
+
+    def set_card(self, tg_chat_id: int, thread_id: int, message_id: int):
+        self._db.execute("UPDATE topics SET card_message_id = ? WHERE tg_chat_id = ? AND thread_id = ?",
+                         (message_id, tg_chat_id, thread_id))
+
+    def without_card(self, tg_chat_id: int) -> list:
+        """The MAX chats whose current topic has no card yet."""
+        return [r[0] for r in self._db.execute("SELECT max_chat_id FROM topics WHERE tg_chat_id = ? AND current = 1 "
+                                               "AND card_message_id IS NULL ORDER BY created", (tg_chat_id,))]
 
     def chat_of(self, tg_chat_id: int, thread_id: int):
         """The MAX chat a topic stands for: `{"max_chat_id", "current"}`, or None."""

@@ -111,6 +111,8 @@ class DmWire(TelegramWire):
         self.dead = {}          # thread_id → how many more posts there fail with 400
         self.next_thread = 300
         self.files = {}         # file_id → (bytes, name)
+        self.pins = []          # (chat_id, message_id, disable_notification)
+        self.pin_errors = []    # exceptions raised by the next pinChatMessage calls
 
 
 class DmTelegram(FakeTelegram):
@@ -135,6 +137,12 @@ class DmTelegram(FakeTelegram):
     async def send_voice(self, chat_id, voice, caption, thread_id=None, duration=None):
         self._dead(thread_id)
         return await super().send_voice(chat_id, voice, caption, thread_id, duration)
+
+    async def pin_chat_message(self, chat_id, message_id, disable_notification=True):
+        await asyncio.sleep(0)
+        if self.wire.pin_errors:
+            raise self.wire.pin_errors.pop(0)
+        self.wire.pins.append((chat_id, message_id, disable_notification))
 
     async def get_file(self, file_id, max_bytes):
         await asyncio.sleep(0)
@@ -243,7 +251,8 @@ class TopicsTest(DmCase):
         self.assertEqual([t["name"] for t in self.wire.topics], ["Олег Петров", "👥 Соседи"])
         dm_posts, group_posts = self.posts_in(dm), self.posts_in(group)
         self.assertTrue(dm_posts[0].startswith("Переписка с Олег Петров в MAX."))
-        self.assertEqual([p.splitlines()[-1] for p in dm_posts[1:]], ["первое", "второе"])
+        self.assertTrue(dm_posts[1].startswith("📇 Олег Петров"), dm_posts[1])  # the contact card
+        self.assertEqual([p.splitlines()[-1] for p in dm_posts[2:]], ["первое", "второе"])
         self.assertTrue(group_posts[0].startswith("Переписка группы «Соседи» в MAX. Всё, что вы напишете здесь, уйдёт в эту группу"), group_posts[0])
         self.assertEqual(group_posts[1].splitlines()[-1], "в группе")
 
@@ -262,7 +271,8 @@ class TopicsTest(DmCase):
         self.incoming(msg(1, DM, PEER, "после сбоя", t=T0 + 1))
         posts = self.posts_in(555)
         self.assertTrue(posts[0].startswith("Переписка с"), posts)
-        self.assertEqual(posts[1].splitlines()[-1], "после сбоя")
+        self.assertTrue(posts[1].startswith("📇"), posts)  # then the card (0.5.2)
+        self.assertEqual(posts[2].splitlines()[-1], "после сбоя")
         self.assertEqual(self.wire.topics, [], "no second topic for the chat")
         self.assertIsNotNone(self.bridge.links.topic_of(TG_DM, DM)["intro_message_id"])
 
@@ -292,8 +302,8 @@ class SeedTest(DmCase):
         self.assertIsNone(self.thread(OLD_DM))
         self.assertIsNone(self.thread(SAVED))
         self.assertIsNone(self.thread(GROUP))
-        self.assertTrue(all(p["text"].startswith("Переписка с") for p in self.wire.posts), self.wire.posts)
-        self.assertEqual(len(self.wire.posts), 2)
+        texts = [p["text"] for p in self.wire.posts]
+        self.assertEqual([x.split()[0] for x in texts], ["Переписка", "📇", "Переписка", "📇"], texts)
 
     def test_a_hidden_person_gets_no_topic(self):
         self.bridge.links.apply(TG_DM, 1, NAMESAKE, True)
@@ -312,6 +322,112 @@ class SeedTest(DmCase):
         self.go(self.bridge.idle())
         self.assertEqual([t["name"] for t in self.wire.topics].count("Олег Петров"), 1)
         self.assertEqual(self.posts_in(self.thread(DM))[-1].splitlines()[-1], "пока открываем")
+
+
+class CardTest(DmCase):
+    """Every dialog topic has a pinned card: the person's full name and their phone number."""
+
+    def card_of(self, max_chat):
+        thread = self.thread(max_chat)
+        cards = [p for p in self.wire.posts if p["thread_id"] == thread and p["text"].startswith("📇")]
+        return cards
+
+    def test_a_dialog_topic_gets_a_pinned_card_with_the_full_name_and_the_phone(self):
+        self.max.people[PEER] = {"id": PEER, "phone": 79991234567,
+                                 "names": [{"name": None, "first_name": "Олег", "last_name": "Петров"}]}
+        self.configure(contact_phone=True)
+        self.incoming(msg(1, DM, PEER, "привет", t=T0 + 1), msg(2, GROUP, OTHER, "в группе", t=T0 + 2))
+        (card,) = self.card_of(DM)
+        self.assertEqual(card["text"], "📇 Олег Петров\n📞 +79991234567")
+        self.assertEqual(self.wire.pins, [(TG_DM, card["message_id"], True)], "pinned, without a notification")
+        self.assertEqual(self.card_of(GROUP), [], "a group has no card")
+        posts = self.posts_in(self.thread(DM))
+        self.assertTrue(posts[0].startswith("Переписка с") and posts[1].startswith("📇"), posts)
+
+    def test_two_different_names_are_both_on_the_card(self):
+        self.max.people[PEER] = {"id": PEER, "phone": 79991234567, "names": [
+            {"name": "Олег Петров", "first_name": "Олег", "last_name": "Петров"},
+            {"name": "Oleg P.", "first_name": "Oleg", "last_name": "P."}]}
+        self.configure(contact_phone=True)
+        self.incoming(msg(1, DM, PEER, "привет", t=T0 + 1))
+        (card,) = self.card_of(DM)
+        self.assertEqual(card["text"].splitlines()[0], "📇 Олег Петров (также: Oleg P.)")
+
+    def test_no_number_from_max_says_so_and_no_number_setting_shows_none(self):
+        self.max.people[PEER] = {"id": PEER, "phone": None, "names": [{"name": "Олег Петров"}]}
+        self.configure(contact_phone=True)
+        self.incoming(msg(1, DM, PEER, "привет", t=T0 + 1))
+        self.assertEqual(self.card_of(DM)[0]["text"], "📇 Олег Петров\n📞 MAX не показывает номер")
+        self.max.people[OTHER] = {"id": OTHER, "phone": 79990000000, "names": [{"name": "Пётр"}]}
+        self.max.chats[NAMESAKE_DM] = chat(NAMESAKE_DM, "DIALOG", [ME, OTHER], last=T0)
+        self.configure(contact_phone=False)
+        self.incoming(msg(5, NAMESAKE_DM, OTHER, "привет", t=T0 + 5))
+        self.assertEqual(self.card_of(NAMESAKE_DM)[0]["text"], "📇 Пётр")
+
+    def test_the_profile_link_with_the_nickname_is_on_the_card_when_max_gives_it(self):
+        self.max.people[PEER] = {"id": PEER, "phone": None, "link": "https://max.example/oleg_p",
+                                 "names": [{"name": "Олег Петров"}]}
+        self.configure(contact_phone=True)
+        self.incoming(msg(1, DM, PEER, "привет", t=T0 + 1))
+        self.assertEqual(self.card_of(DM)[0]["text"],
+                         "📇 Олег Петров\n📞 MAX не показывает номер\n🔗 https://max.example/oleg_p")
+
+    def test_a_card_telegram_does_not_pin_stays_and_the_bridge_goes_on(self):
+        self.wire.pin_errors.append(contract.TelegramError(400))
+        self.configure(contact_phone=True)
+        self.incoming(msg(1, DM, PEER, "первое", t=T0 + 1), msg(2, DM, PEER, "второе", t=T0 + 2))
+        self.assertEqual(len(self.card_of(DM)), 1)
+        self.assertEqual(self.wire.pins, [])
+        self.assertEqual([p.splitlines()[-1] for p in self.posts_in(self.thread(DM))[2:]], ["первое", "второе"])
+        self.assertEqual(self.bridge.state()["telegram"], "ok")
+
+    def test_a_card_telegram_did_not_take_comes_once_and_before_the_messages(self):
+        self.bridge.links.add_topic(TG_DM, 555, DM)
+        self.bridge.links.set_intro(TG_DM, 555, 77)
+        self.bridge.links.put("seeded", str(TG_DM))
+        self.wire.errors.append(contract.TelegramError(500))  # Telegram away for the card
+        self.configure(contact_phone=True)
+        self.incoming(msg(1, DM, PEER, "после сбоя", t=T0 + 1))
+        posts = self.posts_in(555)
+        self.assertEqual([x.split()[0] for x in posts], ["📇", "👤"], posts)
+
+    def test_a_card_waits_while_max_does_not_answer_and_never_goes_out_without_the_name(self):
+        plain_users, slow = self.max.users, [True]
+
+        async def users(ids):
+            if slow[0]:
+                raise TimeoutError("MAX slow")
+            return await plain_users(ids)
+        self.max.users = users
+        self.configure(contact_phone=True)
+        self.incoming(msg(1, DM, PEER, "первое", t=T0 + 1))  # MAX does not answer about people meanwhile
+        slow[0] = False
+        self.assertEqual(self.card_of(DM), [], "no card without the name")
+        self.assertEqual(self.posts_in(self.thread(DM))[-1].splitlines()[-1], "первое", "the message is not held")
+        self.incoming(msg(2, DM, PEER, "второе", t=T0 + 2))
+        (card,) = self.card_of(DM)
+        self.assertTrue(card["text"].startswith("📇 Олег Петров"), card["text"])
+
+    def test_topics_opened_before_cards_existed_get_one_card_each(self):
+        self.bridge.links.add_topic(TG_DM, 555, DM)  # a topic of 0.5.0: intro, no card
+        self.bridge.links.set_intro(TG_DM, 555, 77)
+        self.bridge.links.put("seeded", str(TG_DM))
+        self.configure(contact_phone=True)
+        self.assertEqual(len(self.card_of(DM)), 1)
+        self.assertEqual(len(self.wire.pins), 1)
+        self.configure(contact_phone=True)
+        self.restart()
+        self.configure(contact_phone=True)
+        self.assertEqual(len(self.card_of(DM)), 1, "never a second card")
+
+    def test_the_log_has_no_name_and_no_number(self):
+        self.max.people[PEER] = {"id": PEER, "phone": 79991234567, "names": [{"name": "Олег Петров"}]}
+        with self.assertLogs("max_messenger.sidecar.bridge", level="DEBUG") as logs:
+            self.configure(contact_phone=True)
+            self.incoming(msg(1, DM, PEER, "привет", t=T0 + 1))
+        text = "\n".join(logs.output)
+        self.assertNotIn("Олег", text)
+        self.assertNotIn("7999123", text)
 
 
 class TroubleTest(DmCase):

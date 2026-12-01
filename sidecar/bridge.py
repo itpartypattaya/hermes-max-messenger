@@ -141,6 +141,7 @@ CREATE_STREAK = 3          # chats in a row whose topic cannot be made: the brid
 FILE_LIMIT = 20 * 1024 * 1024  # what a bot may fetch from Telegram
 FILE_KINDS = {"photo", "document", "video", "voice", "audio"}
 SAY_FIELDS = ("tg_chat_id", "thread_id", "tg_message_id")
+NO_CARD = object()          # a topic without a card: a group
 GONE = object()            # Telegram refused a post to a topic, or making a topic (400/404)
 
 
@@ -316,6 +317,10 @@ class Bridge:
         if (layout == "dm" and self.links.get("seeded") != str(settings["chat_id"])
                 and not any(it.get("kind") == "seed" for it in self._queue)):
             await self._seed()
+        elif layout == "dm" and not any(it.get("kind") == "seed" for it in self._queue):
+            for chat_id in self.links.without_card(settings["chat_id"]):  # topics opened before cards (0.5.0)
+                self._push({"kind": "seed", "chat": chat_id, "key": None, "time": None, "who": None,
+                            "sender": None, "voice": None, "text": None})
         if not was_on:
             await self._catch_up()
         self._kick()
@@ -773,7 +778,77 @@ class Bridge:
                 return None
             self.links.set_intro(tg, row["thread_id"], intro)
             self.links.post(tg, intro)
+        if row.get("card_message_id") is None:
+            card = await self._card(chat_id)
+            if card is NO_CARD:  # a group
+                self.links.set_card(tg, row["thread_id"], 0)
+            elif card is not None:  # None: MAX did not answer now; the card comes with a later post
+                posted = await self._post(card, row["thread_id"])
+                if posted is GONE:
+                    self._gone(chat_id)
+                    return None
+                if posted is None:
+                    return None
+                self.links.set_card(tg, row["thread_id"], posted)
+                self.links.post(tg, posted)
+                try:
+                    await asyncio.wait_for(self._client.pin_chat_message(tg, posted, disable_notification=True),
+                                           timeout=self._timeout)
+                except Exception as exc:  # the card stays, unpinned; no retry
+                    logger.warning("bridge: a card was not pinned (%s)", _why(exc))
         return row["thread_id"]
+
+    async def _card(self, chat_id):
+        """The card of the person of a dialog: their full names, phone number and profile link.
+        `NO_CARD` for a group; None when MAX does not answer now (the card is not posted half empty)."""
+        adapter = self._conn.adapter
+        if adapter is None:
+            return None
+        chat = self._chats.get(chat_id)
+        if chat is None:
+            try:
+                chat = await self._chat(adapter, chat_id)
+            except Exception as exc:
+                logger.warning("bridge: a chat lookup failed (%s)", type(exc).__name__)
+                return None
+        if chat is None:
+            return None
+        if _code(chat.get("type")) != "DIALOG":
+            return NO_CARD
+        me = adapter.me().get("id")
+        others = [p for p in (chat.get("participants") or {}) if p != me]
+        if not others:
+            return NO_CARD
+        try:
+            users = await asyncio.wait_for(adapter.users([others[0]]), timeout=self._timeout)
+        except Exception as exc:  # the card waits for the next try
+            logger.warning("bridge: a card lookup failed (%s)", type(exc).__name__)
+            return None
+        person = next((u for u in users if u.get("id") == others[0]), None)
+        if person is None:
+            return None
+        names = []
+        for n in person.get("names") or []:
+            parts = [p for p in (n.get("first_name"), n.get("last_name")) if isinstance(p, str) and p]
+            full = " ".join(parts) or (n.get("name") if isinstance(n.get("name"), str) else "")
+            full = visible(full.strip())
+            if full and full not in names:
+                names.append(full)
+        line = "📇 " + (names[0] if names else NO_NAME)
+        if len(names) > 1:
+            line += " (также: " + ", ".join(names[1:]) + ")"
+        lines = [line]
+        if self._settings.get("contact_phone"):
+            phone = person.get("phone")
+            digits = str(phone).strip() if isinstance(phone, (int, str)) and not isinstance(phone, bool) else ""
+            if digits:
+                lines.append("📞 " + visible(digits if digits.startswith("+") else "+" + digits))
+            else:
+                lines.append("📞 MAX не показывает номер")
+        link = person.get("link")  # the profile link: with the nickname when the person has one
+        if isinstance(link, str) and link.strip().startswith("https://"):
+            lines.append("🔗 " + visible(link.strip()))
+        return "\n".join(lines)
 
     async def _create(self, name):
         try:

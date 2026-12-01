@@ -188,6 +188,7 @@ is not loaded. It reads `<hermes home>/plugin-data/max-messenger/bridge.db`, nev
 | `max_chat_id` | the MAX chat of the topic |
 | `current` | 1 for the topic the bridge posts to now; 0 for a topic it made again (kept: it still holds MAX messages) |
 | `intro_message_id`, `created` | the first post of the topic; when the row was made |
+| `card_message_id` | (0.5.2) the pinned card of the person: full names, phone number (with `contact_phone`), profile link; 0 for a group; NULL until posted |
 
 Rows are never dropped. The rule for a guard: a message whose topic is a row of `topics` (any
 `current`), or that quotes a message from such a topic → `skip`; `bridge.db` missing, unreadable or

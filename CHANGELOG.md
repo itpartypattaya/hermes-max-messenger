@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2 (unreleased) — a pinned card of the person in each dialog topic
+- Direct-chat layout: right after the first post of a dialog topic the bridge posts a card and pins it
+  without a notification: `📇` the person's full names (first and last name; a second, different name
+  of the profile as «также: …»), `📞` the phone number when `contact_phone` is on (or «MAX не показывает
+  номер» when MAX does not give it), `🔗` the profile link when MAX gives one (it carries the nickname).
+  Groups get no card. While MAX does not answer about the person the card waits (never posted half
+  empty) and comes with a later post. A card Telegram does not pin stays unpinned (logged, no retry).
+- Topics opened by 0.5.0 get their card once, after the next settings (`topics.card_message_id`, a new
+  column added on open). The log has no names and no numbers.
+
 ## 0.5.1 (unreleased) — summaries of long voice messages
 - Bridge, both layouts: with `bridge.voice_summary.enabled: true`, a voice message of `min_seconds` (60) or more
   gets two lines in its caption once posted: `🤖 О чём: …` and `👉 Итог: …`. The sidecar runs
