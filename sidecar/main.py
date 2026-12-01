@@ -103,7 +103,7 @@ def make_dispatcher(data_dir: Path):
                                 "chats": reader.chats, "history": reader.history,
                                 "prepare": sender.prepare, "send": sender.send, "cancel": sender.cancel,
                                 "outcome": sender.outcome, "bridge_configure": incoming.configure,
-                                "bridge_reply": incoming.reply},
+                                "bridge_reply": incoming.reply, "bridge_command": incoming.command},
                               on_close=close)
 
 

@@ -1,5 +1,5 @@
 name: max-messenger
-version: 0.3.0
+version: 0.4.0
 manifest_version: 2
 api_version: 1
 label: "MAX Messenger (unofficial, personal account)"
@@ -51,5 +51,5 @@ config_schema:
     description: "Allow reading from CLI, TUI, Desktop and ACP sessions (never kanban, cron or `hermes -z`). Sending is Telegram-only in v1."
   bridge:
     type: dict
-    default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: [], group_ids: []}
-    description: "Mirror incoming MAX messages into one Telegram topic (dialogs, plus the MAX groups listed in group_ids); a reply there by an allowed user goes back to MAX. Turning it on does not post the archive."
+    default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: [], moderator_ids: [], group_ids: [], contact_phone: false}
+    description: "Mirror incoming MAX messages into one Telegram topic (dialogs, plus the MAX groups listed in group_ids); voice messages come as voice messages; a reply there by an allowed user goes back to MAX. '!скрыть' / '!вернуть' as a reply (allowed_user_ids and moderator_ids) hides a sender from the topic or shows them again. contact_phone: true shows phone numbers of shared contacts. Turning it on does not post the archive."

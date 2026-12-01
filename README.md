@@ -6,7 +6,7 @@ A Hermes plugin for your *personal* MAX account. The agent can read your chats a
 after a human confirms it. An optional bridge mirrors incoming MAX messages into one Telegram
 topic, where a reply goes back to MAX without the model.
 
-**Status: 0.3.0, beta.** Reading and sending through the sidecar were checked on a live install.
+**Status: 0.4.0, beta.** Reading and sending through the sidecar were checked on a live install.
 Not checked live yet: the preview and the approval card in Telegram, and the bridge (both are
 covered by tests).
 
@@ -95,20 +95,29 @@ bridge:
   chat_id: "-100…"          # a Telegram forum (supergroup) where the Hermes bot can post
   thread_id: "…"            # the topic
   allowed_user_ids: ["…"]   # Telegram users whose replies go to MAX
+  moderator_ids: []         # Telegram users who may only hide and show senders (!скрыть, !вернуть)
   group_ids: []             # MAX group chats to mirror; direct chats are always mirrored
+  contact_phone: false      # true: show the phone number of a contact someone shared
 ```
 
 - **MAX → Telegram.** Each incoming message in a MAX direct chat (and in the groups listed in
   `group_ids`) is posted in the topic by the Hermes bot: who wrote it, the text, `[фото]` / `[файл]`
-  marks for attachments. Channels and your own messages are never posted. At most 20 posts a
+  marks for attachments. A voice message comes as a Telegram voice message with its length (if the
+  file cannot be fetched or Telegram does not take it, as a text saying to listen in MAX). A shared
+  contact shows its name, and its phone number only with `contact_phone: true`. Channels and your own messages are never posted. At most 20 posts a
   minute; the rest go into one summary. After the sidecar was down, it posts a note that messages
   may be missing and then the ones it finds. The bridge's own messages are in Russian.
 - **Telegram → MAX.** A reply in the topic to a bridge post by a user from `allowed_user_ids` goes
   to MAX as a reply to that message. No model and no confirmation: it is your own text. Text only.
   The outcome appears on your reply: 👍 when MAX has it, otherwise a short message (⚠️ sent but not
   checked, ❓ unknown, ❌ not sent and why). After ⚠️ or ❓ do not send again; look in MAX.
-- **The model never sees bridge replies.** Replies to bridge posts by anyone else go nowhere. A
-  message in the topic that is not a reply to a bridge post reaches Hermes as usual.
+- **Hide a sender.** Reply `!скрыть` (or `!блок`) to a post: nothing from that MAX user comes into
+  the topic any more; MAX itself is not touched, nothing is blocked there (block in the MAX app if
+  you want). `!вернуть` shows them again, from then on. Allowed: `allowed_user_ids` and
+  `moderator_ids`. A reply starting with `!` never goes to MAX; an unknown command gets a hint.
+- **The model never sees bridge replies.** Replies to bridge posts, and to the bot's other posts in
+  the topic (notes, summaries, answers), never reach the model; by anyone not allowed they go
+  nowhere. A message in the topic that is not a reply to the bot reaches Hermes as usual.
 - The bot token is the Hermes `TELEGRAM_BOT_TOKEN`. The gateway hands it to the running sidecar
   over the socket, never in argv, environment or files. After a restart of the sidecar, the bridge
   wakes up with the next message to the bot (or within an hour).
@@ -189,7 +198,8 @@ What is not protected:
 3. Optionally remove the venv and the data dir: `<HERMES_HOME>/plugin-data/max-messenger`.
 
 ## Not in this version
-Files (upload or download), forwarding, deleting, voice, search, stories, several accounts,
+Files (upload or download; incoming voice messages are the exception), forwarding, deleting,
+sending voice, search, stories, several accounts,
 Windows, sending from CLI, TUI or Desktop.
 
 ## License

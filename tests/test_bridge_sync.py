@@ -79,6 +79,27 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(bridge.settings(config(group_ids=["12", "x"]))["group_ids"], [12])
 
 
+class NewSettingsTest(unittest.TestCase):
+    """0.4.0: numbers of contacts only with a real true; moderators may hide senders, read as ids."""
+
+    def test_contact_phone_is_on_only_with_a_real_true(self):
+        self.assertFalse(bridge.settings(config())["contact_phone"])
+        for value in ("true", 1, "yes", None):
+            self.assertFalse(bridge.settings(config(contact_phone=value))["contact_phone"], value)
+        self.assertTrue(bridge.settings(config(contact_phone=True))["contact_phone"])
+
+    def test_the_sidecar_gets_contact_phone(self):
+        calls = Calls()
+        make_sync(get_config=config(contact_phone=True), calls=calls).run()
+        self.assertIs(calls.made[0][1]["contact_phone"], True)
+
+    def test_moderators_are_ids_and_include_who_may_write_to_max(self):
+        s = bridge.settings(config(moderator_ids=["777", 888]))
+        self.assertEqual(s["moderator_ids"], {"777", "888", "100200300"})
+        self.assertEqual(bridge.settings(config())["moderator_ids"], {"100200300"})
+        self.assertEqual(s["allowed_user_ids"], {"100200300"}, "moderators do not get to write to MAX")
+
+
 class SyncTest(unittest.TestCase):
     def test_the_sidecar_gets_the_settings_and_the_token(self):
         calls = Calls()
@@ -87,7 +108,7 @@ class SyncTest(unittest.TestCase):
         op, args, timeout = calls.made[0]
         self.assertEqual(op, "bridge_configure")
         self.assertEqual(args, {"enabled": True, "chat_id": TG_CHAT, "thread_id": TG_THREAD,
-                                "group_ids": [12], "token": TOKEN})
+                                "group_ids": [12], "contact_phone": False, "token": TOKEN})
         self.assertLessEqual(timeout, 2)
 
     def test_a_bridge_that_is_off_sends_no_token(self):

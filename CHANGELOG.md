@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 (unreleased) — voice, contacts, hiding senders
+- Bridge: a MAX voice message comes into the topic as a Telegram voice message (`sendVoice`, OGG/Opus
+  from MAX, caption with who and how long). The file is fetched (https only, no redirects, 10 MB at
+  most, in memory) right before its post, never for a summary; any trouble with it posts the text
+  version instead, so one file never stops the bridge.
+- Bridge: a shared contact shows its name; its phone number only with `bridge.contact_phone: true`.
+- Bridge: `!скрыть` / `!блок` / `!вернуть` as a reply to a post hides a MAX sender from the topic or
+  shows them again (live, from the queue, after a gap, in summaries); MAX is not touched. One command
+  per Telegram message. New `bridge.moderator_ids`: may command, may not write to MAX.
+- A reply starting with "!" never goes to MAX (hook and sidecar both refuse it).
+- Every post of the bot in the topic is remembered (`bridge.db`: `posts`), so replies to notes,
+  summaries and answers never reach the model. `bridge.db` of 0.3.0 is migrated on open.
+
 ## 0.3.0 (unreleased) — the sidecar
 - Sidecar process with its own venv: `hermes max-messenger setup` installs PyMax 2.5.0 from PyPI by
   the hashes of `sidecar/requirements.lock` (wheels only); one sidecar per profile under `flock`,
