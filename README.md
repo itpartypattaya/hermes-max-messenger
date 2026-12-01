@@ -19,7 +19,10 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
 
 ## How it is built
 - **The plugin** runs inside Hermes. It imports only the standard library and the public Hermes
-  API, and it never downloads, starts or updates anything on its own.
+  API, and it never downloads, starts or updates anything on its own. Exceptions (`hermes plugins
+  validate` names them): the session checks of the tools, and Hermes speech-to-text
+  (`tools.transcription_tools.transcribe_audio`, as Hermes' own plugins call it) for voice summaries.
+  If a Hermes update moves it, voice messages simply come without a summary.
 - **The sidecar** is a separate process with its own venv (`python_runtime: external`). It is the
   only owner of the MAX connection and session. The plugin talks to it over a unix socket (`0600`,
   owner checked) in the plugin data dir.
@@ -98,6 +101,10 @@ bridge:
   moderator_ids: []         # Telegram users who may only hide and show senders (!скрыть, !вернуть)
   group_ids: []             # MAX group chats to mirror; direct chats are always mirrored
   contact_phone: false      # true: show the phone number of a contact someone shared
+  voice_summary:
+    enabled: false          # true: long voice messages get two lines about them (see below)
+    min_seconds: 60         # from this length on
+    hermes: ""              # path to `hermes` if it is neither on PATH nor in ~/.local/bin
 ```
 
 - **MAX → Telegram.** Each incoming message in a MAX direct chat (and in the groups listed in
@@ -118,6 +125,17 @@ bridge:
 - **The model never sees bridge replies.** Replies to bridge posts, and to the bot's other posts in
   the topic (notes, summaries, answers), never reach the model; by anyone not allowed they go
   nowhere. A message in the topic that is not a reply to the bot reaches Hermes as usual.
+- **Voice summaries** (`voice_summary.enabled: true`, both layouts). A voice message of `min_seconds` or more,
+  once posted, gets two lines in its caption, so you can decide whether to listen: `🤖 О чём: …` and
+  `👉 Итог: …` (what is asked or agreed, dates). The sidecar runs `hermes max-messenger voice-summary`
+  for it, one voice message at a time, in a folder of its own that is deleted afterwards: Hermes
+  speech-to-text (`stt.*`) makes the text, and the model of the plugin's slot
+  `auxiliary.max_voice_summary` (unset: the main model) writes the two lines. The transcript stays in
+  that short process's memory: it is not posted, saved or logged. The voice goes to your
+  speech-to-text provider and the text to your model provider, so turn this on only if the people
+  who write to you would agree. Up to 5 voice messages wait; a restart, a failure or a slow process
+  (5 minutes) leaves the caption as it was. Needs `plugins.isolation: in_process` (the default):
+  in `host` mode Hermes does not register plugin commands.
 - The bot token is the Hermes `TELEGRAM_BOT_TOKEN`. The gateway hands it to the running sidecar
   over the socket, never in argv, environment or files. After a restart of the sidecar, the bridge
   wakes up with the next message to the bot (or within an hour).

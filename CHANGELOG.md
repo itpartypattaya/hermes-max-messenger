@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.1 (unreleased) — summaries of long voice messages
+- Bridge, both layouts: with `bridge.voice_summary.enabled: true`, a voice message of `min_seconds` (60) or more
+  gets two lines in its caption once posted: `🤖 О чём: …` and `👉 Итог: …`. The sidecar runs
+  `hermes max-messenger voice-summary` (new command) for it: Hermes speech-to-text, then the model of
+  the plugin's own slot `auxiliary.max_voice_summary` (new; unset: the main model). One voice message
+  at a time, at most 5 waiting, a folder of its own that is also its `TMPDIR`, deleted after every
+  outcome and on start; `HERMES_HOME` of the gateway, so the profile's own keys are used. Any failure
+  leaves the caption; Telegram's 429 gets one more try. The transcript stays in that process's memory.
+- The plugin calls `tools.transcription_tools.transcribe_audio`, which is not public Hermes API
+  (`hermes plugins validate` warns); if it moves, the answer is `stt_unavailable`.
+- Checked live on Hermes 0.23.4 (02.12.2026, synthetic 80 s voice): whisper-1, `openai-codex`
+  `gpt-5.6-terra` and the main model; 13–17 s and 213 MB a run; no trace of the text left on disk.
+
 ## 0.5.0 (unreleased) — the bridge in a direct chat with the bot, one topic per MAX chat
 - A positive `bridge.chat_id` puts the bridge in that person's direct chat with the bot (Threaded
   Mode): one topic per MAX chat, opened for the dialogs of the last 14 days when it is turned on (first

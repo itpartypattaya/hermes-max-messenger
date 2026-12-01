@@ -19,6 +19,9 @@ What goes to the topic:
   line and its length as the caption (1024 units at most). The file is fetched only right before its
   post, never for a summary. Any trouble with it (not fetched, not taken by Telegram, slow) posts the
   text version instead, which says where to listen: one file never stops the bridge;
+- a voice message of `voice_summary.min_seconds` or more, once posted, gets two lines about it in its
+  caption ("🤖 О чём" / "👉 Итог") from a short Hermes process (`voice_summary.py`), when the plugin
+  turned that on; until then, or when it fails, the caption stays as it was;
 - a contact as its name, plus its phone number only with `contact_phone` (the owner's choice; MAX
   puts the number into the attachment itself); the vCard never;
 - at most `per_minute` posts a rolling minute: when one post is left and more wait, they go out as
@@ -61,6 +64,7 @@ from .media import fetch as fetch_file
 from .media import ogg_seconds
 from .send import deliver
 from .text import cut_utf16, utf16_len, visible
+from .voice_summary import TIMEOUT as VOICE_TIMEOUT, Summaries
 
 logger = logging.getLogger("max_messenger.sidecar.bridge")
 
@@ -77,6 +81,8 @@ SERVICE = {"CONTROL"}            # "X added Y" and the like: not a message of a 
 NOT_SHOWN = {"INLINE_KEYBOARD"}  # bot buttons: nothing to read
 VOICE_LINE = "🎤 голосовое {length}"
 VOICE_AS_TEXT = "[голосовое {length} — сюда не загрузилось, слушайте в MAX]"
+VOICE_ABOUT = "🤖 О чём: {}"
+VOICE_ASK = "👉 Итог: {}"
 CONTACT_LINE = "📇 Контакт: {name}"
 NO_NUMBER = " (номер MAX не отдал)"
 MEDIA_TIMEOUT = 90.0  # fetching (30 s) and uploading (60 s) one voice message
@@ -174,6 +180,18 @@ def _fit(lines, limit):
     return text
 
 
+def _voice_summary(value):
+    """The summary settings as the plugin sends them: None (off), a valid dict, or False (invalid)."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return False
+    minimum, hermes, home = value.get("min_seconds"), value.get("hermes"), value.get("hermes_home")
+    if not (_int(minimum) and minimum > 0) or not all(isinstance(p, str) and p.strip() for p in (hermes, home)):
+        return False
+    return {"min_seconds": minimum, "hermes": hermes, "hermes_home": home}
+
+
 def _parse(args, layout="topic"):
     """(settings without the token, token), or None when anything is off. `topic`: a group chat (a
     negative id) and its topic; `dm` (0.5.0): a direct chat with the bot (a positive id), no topic."""
@@ -192,13 +210,17 @@ def _parse(args, layout="topic"):
         return None
     if not isinstance(token, str) or not 0 < len(token) <= 256 or any(c.isspace() for c in token):
         return None
+    voice_summary = _voice_summary(args.get("voice_summary"))
+    if voice_summary is False:
+        return None
     return {"enabled": True, "layout": layout, "chat_id": chat_id, "thread_id": thread_id,
-            "group_ids": sorted(set(groups)), "contact_phone": contact_phone}, token
+            "group_ids": sorted(set(groups)), "contact_phone": contact_phone, "voice_summary": voice_summary}, token
 
 
 class Bridge:
     def __init__(self, conn, links, *, telegram_factory, journal=None, notices=(), clock=time.time,
-                 sleep=asyncio.sleep, per_minute=PER_MINUTE, history=HISTORY, timeout=15.0, fetch_media=fetch_file):
+                 sleep=asyncio.sleep, per_minute=PER_MINUTE, history=HISTORY, timeout=15.0, fetch_media=fetch_file,
+                 voice_dir=None, spawn_voice=None, voice_timeout=VOICE_TIMEOUT):
         self._conn = conn
         self.links = links
         self._journal = journal
@@ -229,6 +251,8 @@ class Bridge:
         self._deferred, self._remade, self._renew = {}, set(), set()
         self._failed_creates, self._given, self._given_loaded = [], {}, False
         self._wake = asyncio.Event()  # set when something is queued: a pump waiting for a chat goes on
+        self._summaries = None if voice_dir is None else Summaries(
+            voice_dir, done=self._summary_done, spawn=spawn_voice, timeout=voice_timeout)
 
     # -- settings --------------------------------------------------------------------------
     def _on(self) -> bool:
@@ -259,10 +283,14 @@ class Bridge:
             return {"ok": False, "status": "invalid_arguments",
                     "hint": "Bridge settings: enabled (bool); when on, an integer chat_id (negative: a group "
                             "with thread_id, integer or null; positive, through bridge_configure_dm: a direct "
-                            "chat, no thread_id), group_ids (integers), contact_phone (bool, optional) and "
-                            "the bot token."}
+                            "chat, no thread_id), group_ids (integers), contact_phone (bool, optional), "
+                            "voice_summary (min_seconds, hermes, hermes_home; optional) and the bot token."}
         settings, token = parsed
         was_on = self._on()
+        old = self._settings or {}
+        if self._summaries is not None and (not settings.get("voice_summary")
+                                            or old.get("chat_id") != settings.get("chat_id")):
+            self._summaries.clear()  # what waits would land in a chat it was not meant for, or unasked
         if not settings["enabled"]:
             self._settings = settings
             self.links.put("enabled", "0")
@@ -376,13 +404,16 @@ class Bridge:
         if voice is None:
             item["text"] = _fit([head, body, *contacts, marks], LIMIT_UTF16)
             return item
-        seconds = _seconds(voice.get("duration"))
+        duration = voice.get("duration")
+        seconds = _seconds(duration)
         length = _length(seconds)
         as_text = VOICE_AS_TEXT.format(length=length).replace("  ", " ")  # no length: no double space
         item["text"] = _fit([head, body, *contacts, marks, as_text], LIMIT_UTF16)
-        item["voice"] = {"url": voice["url"], "seconds": seconds,
-                         "caption": _fit([head, VOICE_LINE.format(length=length).rstrip(), body, *contacts, marks],
-                                         LIMIT_CAPTION)}
+        # the parts, uncut: a summary goes under the voice line and the caption is cut again after it
+        parts = (head, VOICE_LINE.format(length=length).rstrip(), [body, *contacts, marks])
+        item["voice"] = {"url": voice["url"], "seconds": seconds, "parts": parts,
+                         "ms": duration if _int(duration) and duration >= 0 else None,
+                         "caption": _fit([parts[0], parts[1], *parts[2]], LIMIT_CAPTION)}
         return item
 
     def _push(self, item):
@@ -497,7 +528,8 @@ class Bridge:
     async def idle(self):
         """Wait until the queues are done, or posting stopped (refused, no client)."""
         while True:
-            running = [t for t in (self._task, self._reply_task) if t is not None and not t.done()]
+            summaries = self._summaries.task if self._summaries is not None else None
+            running = [t for t in (self._task, self._reply_task, summaries) if t is not None and not t.done()]
             if not running:
                 return
             await asyncio.shield(running[0])
@@ -554,7 +586,38 @@ class Bridge:
             logger.warning("bridge: a voice message went as text, not taken (%s)", type(exc).__name__)
             return await self._post(item["text"], thread_id)
         self._took()
+        wanted = s.get("voice_summary")
+        if (self._summaries is not None and wanted and voice["ms"] is not None
+                and voice["ms"] >= wanted["min_seconds"] * 1000):
+            job = {"chat_id": s["chat_id"], "message_id": message_id, "parts": voice["parts"]}
+            if not self._summaries.add(job, data, wanted["hermes"], wanted["hermes_home"]):
+                logger.warning("bridge: no voice summary, too many wait")
         return message_id
+
+    async def _summary_done(self, job, about, ask):
+        """Two lines into the caption of a posted voice message, if the bridge still posts there."""
+        s = self._settings
+        if not self._on() or not s.get("voice_summary") or s["chat_id"] != job["chat_id"]:
+            logger.info("bridge: a voice summary was dropped (the bridge changed)")
+            return
+        head, line, tail = job["parts"]
+        caption = _fit([head, line, VOICE_ABOUT.format(about), VOICE_ASK.format(ask) if ask else "", *tail],
+                       LIMIT_CAPTION)
+        for attempt in (1, 2):
+            try:
+                await asyncio.wait_for(self._client.edit_caption(job["chat_id"], job["message_id"], caption),
+                                       timeout=self._timeout)
+                logger.info("bridge: a voice summary is in the caption")
+                return
+            except TelegramError as exc:
+                if exc.status == 429 and attempt == 1:
+                    await self._sleep(exc.retry_after if exc.retry_after is not None else 5)
+                    continue
+                logger.warning("bridge: a voice summary was not added (%s)", exc.status)
+                return
+            except Exception as exc:
+                logger.warning("bridge: a voice summary was not added (%s)", type(exc).__name__)
+                return
 
     async def _backoff(self, why):
         self._telegram, self._failures = "unavailable", self._failures + 1
@@ -1027,6 +1090,8 @@ class Bridge:
             logger.warning("bridge: an outcome was not posted (%s)", _why(exc))
 
     async def close(self):
+        if self._summaries is not None:
+            await self._summaries.close()
         for task in (self._task, self._reply_task):
             if task is not None and not task.done():
                 task.cancel()

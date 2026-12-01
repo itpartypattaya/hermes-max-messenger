@@ -66,6 +66,13 @@ class FakeCtx:
         self.cli = {}
         self.skills = {}
         self.idle_tasks = {}
+        self.aux_tasks = {}
+        self.llm = None          # the host's model facade: a test puts a stand-in here
+        self.redact_text = None  # the host's redaction: likewise
+
+    def register_auxiliary_task(self, key, *, display_name, description, defaults=None, inherit_from=None):
+        self.aux_tasks[key] = {"display_name": display_name, "description": description,
+                               "defaults": defaults, "inherit_from": inherit_from}
 
     def register_idle_task(self, name, fn, *, interval_hours, min_idle_hours=2.0, first_run="defer"):
         self.idle_tasks[name] = {"fn": fn, "interval_hours": interval_hours,

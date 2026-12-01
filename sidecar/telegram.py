@@ -40,6 +40,11 @@ def voice_fields(chat_id: int, caption: str, thread_id=None, duration=None) -> d
     return fields
 
 
+def caption_payload(chat_id: int, message_id: int, caption: str) -> dict:
+    """`editMessageCaption` body: plain caption (no `parse_mode`); a topic needs no thread id here."""
+    return {"chat_id": chat_id, "message_id": message_id, "caption": caption}
+
+
 def error_from(status, body) -> TelegramError:
     """The error of a failed call: the HTTP code and `parameters.retry_after` of a 429."""
     retry_after = None
@@ -126,6 +131,9 @@ class Telegram:
         except Exception:  # network, timeout, TLS: the URL holds the token, so no text of it
             raise TelegramError(None) from None
         return bytes(data), path
+
+    async def edit_caption(self, chat_id: int, message_id: int, caption: str):
+        await self._call("editMessageCaption", caption_payload(chat_id, message_id, caption))
 
     async def set_reaction(self, chat_id: int, message_id: int, emoji: str):
         await self._call("setMessageReaction", reaction_payload(chat_id, message_id, emoji))

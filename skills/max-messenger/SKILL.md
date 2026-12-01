@@ -39,7 +39,10 @@ They work only for the people and chats the plugin settings allow. Elsewhere the
 ## The bridge
 If the user turned the bridge on, incoming MAX messages appear in one Telegram topic, and a reply
 there by an allowed person goes to MAX directly, without you. You never see those replies and do
-not need to send them again. Voice messages come into the topic as voice messages. A reply there
+not need to send them again. Voice messages come into the topic as voice messages; a long one may
+get two lines about it in its caption ("🤖 О чём", "👉 Итог"), written by a model, so they can be
+wrong. `hermes max-messenger voice-summary` is run by the bridge, never by you.
+A reply there
 starting with "!" (`!скрыть`, `!вернуть`) is a bridge command, not for you. A message in that topic
 that is not a reply to the bot reaches you as usual.
 
