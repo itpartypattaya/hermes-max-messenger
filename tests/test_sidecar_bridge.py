@@ -89,6 +89,7 @@ class FakeMaxChats:
         )}
         self.people = {u["id"]: u for u in (user(PEER, "Олег Петров"), user(OTHER, "Ира"), user(ME, "Анна"))}
         self.history = {}  # chat_id → messages, oldest first, without chat_id (as PyMax gives them)
+        self.messages = {}  # (chat_id, message_id) → message, for `get_message`
         self.calls = []
 
     def add(self, m):
@@ -118,6 +119,16 @@ class FakeMaxChats:
         await asyncio.sleep(0)
         return [dict(m) for m in self.history.get(chat_id, [])[-backward:]]
 
+    async def get_message(self, chat_id, message_id):
+        self.calls.append(("get_message", chat_id))
+        await asyncio.sleep(0)
+        found = self.messages.get((chat_id, message_id))
+        return dict(found) if found else None
+
+    async def send_message(self, chat_id, text, reply_to=None):
+        self.calls.append(("send_message", chat_id))
+        raise AssertionError("the incoming bridge never sends to MAX")
+
 
 class TelegramWire:
     """What reached Telegram, across every client the bridge made."""
@@ -130,6 +141,7 @@ class TelegramWire:
         self.next_id = 7000
         self.reactions = []        # {"chat_id", "message_id", "emoji"}
         self.reaction_errors = []  # exceptions raised by the next set_reaction calls
+        self.voice_errors = []     # exceptions raised by the next send_voice calls
 
 
 class FakeTelegram:
@@ -146,6 +158,17 @@ class FakeTelegram:
         self.wire.posts.append({"chat_id": chat_id, "thread_id": thread_id, "text": text,
                                 "message_id": self.wire.next_id, "token": self.token, "time": self.clock(),
                                 "reply_to": reply_to})
+        return self.wire.next_id
+
+    async def send_voice(self, chat_id, voice, caption, thread_id=None, duration=None):
+        self.wire.calls += 1
+        await asyncio.sleep(0)
+        if self.wire.voice_errors:
+            raise self.wire.voice_errors.pop(0)
+        self.wire.next_id += 1
+        self.wire.posts.append({"chat_id": chat_id, "thread_id": thread_id, "text": caption, "voice": voice,
+                                "duration": duration, "message_id": self.wire.next_id, "token": self.token,
+                                "time": self.clock(), "reply_to": None})
         return self.wire.next_id
 
     async def set_reaction(self, chat_id, message_id, emoji):
@@ -256,9 +279,9 @@ class IncomingTest(BridgeCase):
 
     def test_attachments_are_named_but_never_linked(self):
         self.configure()
-        self.incoming(msg(9, DM, PEER, "", t=T0 + 1, attaches=("PHOTO", "AUDIO", "FILE", "VIDEO", "STICKER")))
+        self.incoming(msg(9, DM, PEER, "", t=T0 + 1, attaches=("PHOTO", "FILE", "VIDEO", "STICKER")))
         text = self.wire.posts[0]["text"]
-        for mark in ("[фото]", "[голосовое]", "[файл]", "[видео]", "[стикер]"):
+        for mark in ("[фото]", "[файл]", "[видео]", "[стикер]"):  # voice: test_sidecar_voice.py (0.4.0)
             self.assertIn(mark, text)
         self.assertNotIn("https://", text)
         self.assertNotIn("SECRET-TOKEN", text)

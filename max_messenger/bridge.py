@@ -42,8 +42,12 @@ def settings(get_config) -> dict:
     groups = sorted({g for g in (number(x) for x in gate.ids(node.get("group_ids", []))) if g is not None})
     enabled = (node.get("enabled") is True and chat_id is not None
                and (raw_thread in (None, "") or thread_id is not None))
+    allowed = gate.ids(node.get("allowed_user_ids", []))
     return {"enabled": enabled, "chat_id": chat_id, "thread_id": thread_id, "group_ids": groups,
-            "allowed_user_ids": gate.ids(node.get("allowed_user_ids", []))}
+            "allowed_user_ids": allowed,
+            # who may hide and show senders (`!скрыть`): these, and everyone who may write to MAX
+            "moderator_ids": allowed | gate.ids(node.get("moderator_ids", [])),
+            "contact_phone": node.get("contact_phone") is True}
 
 
 def hermes_secret(name):
@@ -76,7 +80,7 @@ class Sync:
         if not isinstance(token, str) or not token.strip():
             return None, "token_missing"
         return {"enabled": True, "chat_id": s["chat_id"], "thread_id": s["thread_id"],
-                "group_ids": s["group_ids"], "token": token.strip()}, None
+                "group_ids": s["group_ids"], "contact_phone": s["contact_phone"], "token": token.strip()}, None
 
     def _send(self, args) -> str:
         answer = self._call(self._get_data_dir(), "bridge_configure", args, CALL_TIMEOUT)

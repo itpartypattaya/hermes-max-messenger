@@ -12,6 +12,10 @@
   model when this hook raises, so inside the bridge topic a failure still answers `skip`. Any
   message first kicks the hand-over of the bridge settings to the sidecar (`bridge.Sync.kick`: at
   most every ten minutes, in a thread, never raises).
+  A reply that starts with "!" is a command and never goes to MAX: `!скрыть` / `!блок` / `!вернуть`
+  by a person in `bridge.moderator_ids` (or `allowed_user_ids`) go to the sidecar
+  (`bridge_command`); anything else after "!" gets a hint. A reply to another post of the bot (gap
+  note, summary, answers; kept in `bridge.db` since 0.4.0) is taken too, so it never reaches the model.
 """
 from pathlib import Path
 from typing import Callable
@@ -27,6 +31,14 @@ TEXT_TYPES = {"text", "command"}  # Hermes MessageType values without media
 TAKEN = {"accepted", "duplicate", "refused", "not_a_bridge_message"}  # the sidecar answers these itself
 NOT_SENT = "❌ Не отправлено: мост в MAX сейчас не работает. Ответьте ещё раз позже."
 NOT_READY = "❌ Не отправлено: мост в MAX ещё запускается. Ответьте ещё раз через минуту."
+COMMANDS = {"!скрыть": ("hide", False), "!блок": ("hide", True), "!вернуть": ("unhide", False)}
+COMMAND_TAKEN = {"done", "duplicate", "unknown_sender", "not_a_bridge_message"}  # answered by the sidecar
+HINT = ("❓ Не понял команду. Ответом на сообщение из MAX: !скрыть — больше не показывать отправителя в мосте, "
+        "!вернуть — показывать снова. Сообщения с «!» в MAX не уходят.")
+COMMAND_NOT_DONE = "❌ Команда не выполнена: мост в MAX сейчас не работает. Повторите позже."
+COMMAND_NOT_READY = "❌ Команда не выполнена: мост в MAX ещё запускается. Повторите через минуту."
+BOT_POST = ("ℹ️ Это служебное сообщение моста, в MAX ничего не ушло. Чтобы ответить человеку, "
+            "ответьте на его сообщение из MAX.")
 SKIP = {"action": "skip", "reason": "max_bridge"}
 
 
@@ -76,6 +88,25 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
             sync.kick(force=True)
         notify(bridge, reply_id, NOT_READY if status == "bridge_not_ready" else NOT_SENT)
 
+    def _command(bridge, text: str, reply_to: int, reply_id: int):
+        """A "!" reply of a moderator: a known command → the sidecar; anything else → a hint."""
+        known = COMMANDS.get(text.strip().lower())
+        if known is None:
+            log("bridge_command", status="unknown")
+            notify(bridge, reply_id, HINT)
+            return
+        command, block = known
+        args = {"tg_chat_id": bridge["chat_id"], "tg_message_id": reply_id, "reply_to": reply_to,
+                "command": command, "block": block}
+        answer = call(get_data_dir(), "bridge_command", args, CALL_TIMEOUT)
+        status = answer.get("status") if isinstance(answer, dict) else None
+        log("bridge_command", status=status, command=command)
+        if status in COMMAND_TAKEN:
+            return
+        if status == "bridge_not_ready" and sync is not None:
+            sync.kick(force=True)
+        notify(bridge, reply_id, COMMAND_NOT_READY if status == "bridge_not_ready" else COMMAND_NOT_DONE)
+
     def pre_gateway_dispatch(event=None, gateway=None, session_store=None, **kwargs):
         if sync is not None:
             try:
@@ -94,11 +125,22 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
         if reply_to is None:
             return None
         try:
-            if links.find(Path(get_data_dir()) / BRIDGE_DB, bridge["chat_id"], reply_to) is None:
+            target = links.find_target(Path(get_data_dir()) / BRIDGE_DB, bridge["chat_id"], reply_to)
+            if target is None:
                 return None
             user_id = str(getattr(source, "user_id", "") or "")
             reply_id = bridge_settings.number(getattr(event, "message_id", None))
-            if user_id in bridge["allowed_user_ids"] and reply_id is not None:
+            text = str(getattr(event, "text", "") or "")
+            if text.lstrip().startswith("!"):
+                if user_id in bridge["moderator_ids"] and reply_id is not None:
+                    _command(bridge, text, reply_to, reply_id)
+                else:
+                    log("bridge_command", status="not_allowed")
+            elif target["kind"] == "post":
+                if user_id in bridge["allowed_user_ids"] and reply_id is not None:
+                    notify(bridge, reply_id, BOT_POST)
+                log("bridge_reply", status="bot_post")
+            elif user_id in bridge["allowed_user_ids"] and reply_id is not None:
                 _hand_over(bridge, event, reply_to, reply_id)
             else:
                 log("bridge_reply", status="not_allowed")

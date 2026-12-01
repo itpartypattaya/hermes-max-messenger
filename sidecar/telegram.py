@@ -1,5 +1,7 @@
 """Telegram Bot API for the bridge. Thin on purpose: the HTTP part is checked live, not in unit tests.
 
+Text goes as JSON; a voice message (OGG/Opus from MAX) as multipart `sendVoice`, plain caption.
+
 The token is part of every request URL, so nothing here logs a URL or the text of an exception:
 `TelegramError` carries only the HTTP code and the pause Telegram asked for. aiohttp comes with the
 sidecar venv (a PyMax dependency) and is imported only when a client is made.
@@ -7,6 +9,7 @@ sidecar venv (a PyMax dependency) and is imported only when a client is made.
 from .contract import TelegramError
 
 API = "https://api.telegram.org"
+VOICE_TIMEOUT = 60.0  # an upload of a few MB; text calls keep the short timeout
 
 
 def message_payload(chat_id: int, text: str, thread_id=None, reply_to=None) -> dict:
@@ -25,6 +28,17 @@ def reaction_payload(chat_id: int, message_id: int, emoji: str) -> dict:
     return {"chat_id": chat_id, "message_id": message_id, "reaction": [{"type": "emoji", "emoji": emoji}]}
 
 
+def voice_fields(chat_id: int, caption: str, thread_id=None, duration=None) -> dict:
+    """`sendVoice` form fields besides the file: plain caption (no `parse_mode`), into the topic when
+    there is one, the length in whole seconds when known."""
+    fields = {"chat_id": str(chat_id), "caption": caption}
+    if thread_id is not None:
+        fields["message_thread_id"] = str(thread_id)
+    if duration is not None:
+        fields["duration"] = str(duration)
+    return fields
+
+
 def error_from(status, body) -> TelegramError:
     """The error of a failed call: the HTTP code and `parameters.retry_after` of a 429."""
     retry_after = None
@@ -41,12 +55,14 @@ class Telegram:
         self._timeout = timeout
         self._session = None
 
-    async def _call(self, method: str, body: dict) -> dict:
+    async def _call(self, method: str, body: dict = None, *, form=None, timeout=None) -> dict:
         import aiohttp
         if self._session is None:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self._timeout))
+        extra = {"timeout": aiohttp.ClientTimeout(total=timeout)} if timeout is not None else {}
+        payload = {"data": form} if form is not None else {"json": body}
         try:
-            async with self._session.post(f"{API}/bot{self._token}/{method}", json=body) as resp:
+            async with self._session.post(f"{API}/bot{self._token}/{method}", **payload, **extra) as resp:
                 status = resp.status
                 try:
                     data = await resp.json(content_type=None)
@@ -60,6 +76,18 @@ class Telegram:
 
     async def send_message(self, chat_id: int, text: str, thread_id=None, reply_to=None) -> int:
         result = await self._call("sendMessage", message_payload(chat_id, text, thread_id, reply_to))
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if type(message_id) is not int:  # noqa: E721
+            raise TelegramError(200)
+        return message_id
+
+    async def send_voice(self, chat_id: int, voice: bytes, caption: str, thread_id=None, duration=None) -> int:
+        import aiohttp
+        form = aiohttp.FormData()
+        for name, value in voice_fields(chat_id, caption, thread_id, duration).items():
+            form.add_field(name, value)
+        form.add_field("voice", voice, filename="voice.ogg", content_type="audio/ogg")
+        result = await self._call("sendVoice", form=form, timeout=VOICE_TIMEOUT)
         message_id = result.get("message_id") if isinstance(result, dict) else None
         if type(message_id) is not int:  # noqa: E721
             raise TelegramError(200)

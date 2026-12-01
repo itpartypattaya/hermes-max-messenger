@@ -178,6 +178,112 @@ class SidecarTroubleTest(HookCase):
         self.assertIn("❌", self.notices[0][2])
 
 
+BOT_POST = 7050       # an answer of the bot in the topic (no MAX message behind it)
+MODERATOR = "777"     # may hide and show senders, may not write to MAX
+
+
+class CommandCase(HookCase):
+    def setUp(self):
+        super().setUp()
+        links = links_mod.Links(self.data_dir / "bridge.db")
+        links.post(TG_CHAT, BOT_POST, sender_id=2002)
+        links.close()
+        self.calls = Calls({"ok": True, "status": "done"})
+
+
+class CommandHookTest(CommandCase):
+    """`!скрыть`, `!блок`, `!вернуть` as a reply in the topic: a command, never a message to MAX."""
+
+    def test_a_command_goes_to_the_sidecar_as_a_command_and_never_to_max(self):
+        for text, command, block in (("!скрыть", "hide", False), ("!блок", "hide", True),
+                                     ("!вернуть", "unhide", False), ("  !Скрыть ", "hide", False)):
+            self.calls.made.clear()
+            self.assertEqual(self.hook()(event=event(text=text))["action"], "skip", text)
+            self.assertEqual(len(self.calls.made), 1, text)
+            op, args, timeout = self.calls.made[0]
+            self.assertEqual((op, args), ("bridge_command", {
+                "tg_chat_id": TG_CHAT, "tg_message_id": REPLY, "reply_to": POST, "command": command,
+                "block": block}), text)
+            self.assertLessEqual(timeout, 2)
+        self.assertEqual(self.notices, [])
+
+    def test_a_mistyped_command_goes_nowhere_and_gets_a_hint(self):
+        for text in ("!скрыт", "! скрыть", "!скрыть его", "!", "!block", "!!скрыть"):
+            self.notices.clear()
+            self.assertEqual(self.hook()(event=event(text=text))["action"], "skip", text)
+            self.assertEqual(self.calls.made, [], text)
+            self.assertEqual(len(self.notices), 1, text)
+            self.assertIn("!скрыть", self.notices[0][2])
+            self.assertIn("!вернуть", self.notices[0][2])
+
+    def test_a_command_with_media_still_never_goes_to_max(self):
+        self.hook()(event=event(text="!скрыть", media_urls=["/tmp/a.jpg"]))
+        self.hook()(event=event(text="!что", message_type="photo"))
+        self.assertEqual([op for op, _, _ in self.calls.made], ["bridge_command"])
+
+    def test_moderators_may_command_but_may_not_write_to_max(self):
+        hook = self.hook(config(moderator_ids=[MODERATOR]))
+        self.assertEqual(hook(event=event(user_id=MODERATOR, text="!скрыть"))["action"], "skip")
+        self.assertEqual(hook(event=event(user_id=MODERATOR, text="привет"))["action"], "skip")
+        self.assertEqual([op for op, _, _ in self.calls.made], ["bridge_command"])
+
+    def test_people_who_may_write_to_max_may_command_too(self):
+        self.hook(config(moderator_ids=[]))(event=event(user_id=OWNER, text="!скрыть"))
+        self.assertEqual([op for op, _, _ in self.calls.made], ["bridge_command"])
+
+    def test_anyone_else_cannot_command_and_hears_nothing(self):
+        for user in (MEMBER, None):
+            self.assertEqual(self.hook()(event=event(user_id=user, text="!скрыть"))["action"], "skip")
+        self.assertEqual(self.calls.made, [])
+        self.assertEqual(self.notices, [])
+
+    def test_a_command_on_a_bot_post_goes_to_the_sidecar(self):
+        self.hook()(event=event(reply_to=str(BOT_POST), text="!вернуть"))
+        self.assertEqual(self.calls.made[0][1]["reply_to"], BOT_POST)
+
+    def test_when_the_sidecar_cannot_take_a_command_the_person_is_told(self):
+        for status in ("sidecar_down", "sidecar_timeout", "error", "bridge_not_ready"):
+            self.notices.clear()
+            hook = self.hook(call=Calls({"ok": False, "status": status}))
+            self.assertEqual(hook(event=event(text="!скрыть"))["action"], "skip", status)
+            self.assertEqual(len(self.notices), 1, status)
+            self.assertIn("❌", self.notices[0][2])
+        self.assertIn(True, self.kicks)
+
+    def test_answers_the_sidecar_gives_itself_need_no_word_from_the_hook(self):
+        for status in ("done", "duplicate", "unknown_sender", "not_a_bridge_message"):
+            self.hook(call=Calls({"ok": True, "status": status}))(event=event(text="!скрыть"))
+        self.assertEqual(self.notices, [])
+
+
+class BotPostHookTest(CommandCase):
+    def test_a_reply_to_a_bot_post_reaches_neither_the_model_nor_max(self):
+        self.assertEqual(self.hook()(event=event(reply_to=str(BOT_POST), text="спасибо"))["action"], "skip")
+        self.assertEqual(self.calls.made, [])
+        self.assertEqual(len(self.notices), 1)
+        self.assertIn("MAX", self.notices[0][2])
+        self.notices.clear()
+        self.assertEqual(self.hook()(event=event(user_id=MEMBER, reply_to=str(BOT_POST)))["action"], "skip")
+        self.assertEqual(self.notices, [])
+
+    def test_a_bridge_db_of_0_3_0_still_takes_replies(self):
+        import sqlite3
+        (self.data_dir / "bridge.db").unlink()
+        for name in ("bridge.db-wal", "bridge.db-shm"):
+            (self.data_dir / name).unlink(missing_ok=True)
+        db = sqlite3.connect(str(self.data_dir / "bridge.db"))
+        db.execute("CREATE TABLE seen (max_chat_id INTEGER NOT NULL, max_message_id INTEGER NOT NULL, "
+                   "time_ms INTEGER NOT NULL, tg_chat_id INTEGER, tg_message_id INTEGER, created REAL NOT NULL, "
+                   "PRIMARY KEY (max_chat_id, max_message_id))")
+        db.execute("INSERT INTO seen VALUES (11, 77, 1, ?, ?, ?)", (TG_CHAT, POST, time.time()))
+        db.commit()
+        db.close()
+        self.calls = Calls()
+        self.assertEqual(self.hook()(event=event())["action"], "skip")
+        self.assertEqual([op for op, _, _ in self.calls.made], ["bridge_reply"])
+        self.assertIsNone(self.hook()(event=event(reply_to=str(BOT_POST))))
+
+
 class NoticeTest(unittest.TestCase):
     """The hook's own ❌ when the sidecar cannot answer: one Bot API call, in a thread, never raising."""
 
