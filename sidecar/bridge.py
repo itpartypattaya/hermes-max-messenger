@@ -41,7 +41,7 @@ message, so a second delivery sends nothing) and answered at once; it is sent af
 time, through `send.deliver`, the same path as agent sends. The outcome goes on the person's reply:
 a reaction when MAX has the message as sent (a bot may react only with emoji of a fixed Bot API list,
 ✅ is not among them), else a short answer (⚠️ / ❓ / ❌). Only text goes to MAX, and never a text
-that starts with "!" (a command the hook did not take). The text of a reply lives in memory only;
+with a line that starts with "!" (a command the hook did not take, maybe glued to a reply). The text of a reply lives in memory only;
 replies a crash cut are answered after the restart from the journal (`notices`), once the bridge has
 its token again.
 
@@ -566,7 +566,7 @@ class Bridge:
             return {"ok": True, "status": "not_a_bridge_message"}
         ids = {"source": "bridge", "chat_id": target["max_chat_id"], "tg_chat_id": tg_chat_id,
                "tg_message_id": tg_message_id}
-        if args["text"].lstrip().startswith("!"):
+        if any(line.lstrip().startswith("!") for line in args["text"].splitlines()):
             return self._refuse(key, ids, "command")
         if args["media"] or not args["text"].strip():
             return self._refuse(key, ids, "not_text")

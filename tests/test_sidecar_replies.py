@@ -158,12 +158,12 @@ class ReplyTest(ReplyCase):
         """0.4.0: a text starting with "!" is a bridge command; should one reach `reply` (an older hook,
         a typo the hook missed), nothing goes to MAX and the person is told why."""
         self.configure()
-        for i, text in enumerate(("!скрыть", "  !вернуть", "!что-то не то")):
+        for i, text in enumerate(("!скрыть", "  !вернуть", "!что-то не то", "Да, жду\n  !скрыть")):
             answer = self.reply(text, message_id=REPLY + i)
             self.assertEqual((answer["status"], answer.get("reason")), ("refused", "command"), text)
         self.assertEqual(self.max.sent, [])
         posted = [p["text"] for p in self.wire.posts if p["reply_to"] is not None]
-        self.assertEqual(len(posted), 3)
+        self.assertEqual(len(posted), 4)
         self.assertTrue(all("❌" in t and "«!»" in t for t in posted), posted)
 
     def test_unknown_or_forgotten_posts_send_nothing(self):

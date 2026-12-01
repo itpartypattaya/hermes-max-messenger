@@ -6,7 +6,7 @@ A Hermes plugin for your *personal* MAX account. The agent can read your chats a
 after a human confirms it. An optional bridge mirrors incoming MAX messages into one Telegram
 topic, where a reply goes back to MAX without the model.
 
-**Status: 0.4.0, beta.** Reading and sending through the sidecar were checked on a live install.
+**Status: 0.4.1, beta.** Reading and sending through the sidecar were checked on a live install.
 Not checked live yet: the preview and the approval card in Telegram, and the bridge (both are
 covered by tests).
 
