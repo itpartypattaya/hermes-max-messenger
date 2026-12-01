@@ -400,7 +400,7 @@ class MainWiringTest(unittest.TestCase):
             self.assertFalse(stale.exists())
 
 
-@unittest.skipUnless(POSIX, "a real child process: run on hr-ovh")
+@unittest.skipUnless(POSIX, "a real child process: linux and macos only")
 class RealProcessTest(unittest.TestCase):
     """The real `asyncio.create_subprocess_exec`: what a child gets, and that a slow one is gone."""
 
@@ -440,8 +440,10 @@ class RealProcessTest(unittest.TestCase):
         self.run_one(hermes)
         home, tmpdir, cwd, empty_stdin, size = self.done[0][1].split("|")
         self.assertEqual(home, "/nonexistent/home")
-        self.assertEqual(tmpdir, cwd)
-        self.assertEqual(Path(cwd).parent, self.dir / "voice-tmp")
+        # the same folder; compared resolved: on macOS /var is a link to /private/var, and the child's
+        # getcwd() gives the resolved path while TMPDIR keeps the one it was given
+        self.assertEqual(Path(tmpdir).resolve(), Path(cwd).resolve())
+        self.assertEqual(Path(cwd).resolve().parent, (self.dir / "voice-tmp").resolve())
         self.assertEqual((empty_stdin, size), ("True", str(len(OGG))))
         self.assertEqual(list((self.dir / "voice-tmp").iterdir()), [])
 

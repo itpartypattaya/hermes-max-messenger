@@ -5,7 +5,7 @@ What the owner relies on:
   message gets one is `min_seconds` (60 unless a positive whole number is given);
 - the sidecar gets, with the bridge settings, where `hermes` is and the Hermes home of the gateway, so
   the short Hermes process uses this profile's speech-to-text, model and keys, not whatever profile
-  happens to be active (hr-ovh has a second profile, `station`, with its own keys);
+  happens to be active (an install may have other profiles, each with its own keys);
 - `hermes` is the path the owner set, else the one on PATH, else `~/.local/bin/hermes`; a path the
   owner set that is not a file, or no `hermes` at all, turns summaries off and says so in the log.
 """
