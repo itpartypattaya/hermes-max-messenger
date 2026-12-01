@@ -22,7 +22,7 @@ RECOVERY = {
     "started": "unknown",
     "sent": "sent_unverified",
 }
-ID_FIELDS = {"chat_id", "max_message_id", "tg_chat_id", "tg_message_id"}
+ID_FIELDS = {"chat_id", "max_message_id", "tg_chat_id", "tg_message_id", "thread_id"}
 CODE_FIELDS = {"source", "reason"}
 SOURCES = {"tool", "bridge"}
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,39}\Z")

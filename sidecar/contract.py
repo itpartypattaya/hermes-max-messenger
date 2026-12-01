@@ -1,6 +1,6 @@
 """Exceptions of the contract between the sidecar core and the MAX adapter (`max_adapter.py`).
 
-The core never imports PyMax. The adapter turns what PyMax raises into the first two; any other
+The core never imports PyMax. The adapter turns what PyMax raises into `AuthRequired`, `NotSent` and `NotUploaded`; any other
 exception from a send means the outcome is unknown.
 """
 
@@ -11,6 +11,10 @@ class AuthRequired(Exception):
 
 class NotSent(Exception):
     """MAX explicitly refused the message: it was certainly not delivered."""
+
+
+class NotUploaded(Exception):
+    """MAX did not take the attachment of a message: the message was not sent (0.5.0)."""
 
 
 class TelegramError(Exception):

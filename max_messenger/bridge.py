@@ -43,7 +43,11 @@ def settings(get_config) -> dict:
     enabled = (node.get("enabled") is True and chat_id is not None
                and (raw_thread in (None, "") or thread_id is not None))
     allowed = gate.ids(node.get("allowed_user_ids", []))
-    return {"enabled": enabled, "chat_id": chat_id, "thread_id": thread_id, "group_ids": groups,
+    # a positive chat is a direct chat with the bot: one topic per MAX chat (0.5.0); a negative one is a
+    # group with one bridge topic (0.4)
+    layout = "dm" if chat_id is not None and chat_id > 0 else "topic"
+    return {"enabled": enabled, "chat_id": chat_id, "thread_id": None if layout == "dm" else thread_id,
+            "layout": layout, "group_ids": groups,
             "allowed_user_ids": allowed,
             # who may hide and show senders (`!скрыть`): these, and everyone who may write to MAX
             "moderator_ids": allowed | gate.ids(node.get("moderator_ids", [])),
@@ -79,11 +83,18 @@ class Sync:
         token = self._get_secret(TOKEN_NAME)
         if not isinstance(token, str) or not token.strip():
             return None, "token_missing"
-        return {"enabled": True, "chat_id": s["chat_id"], "thread_id": s["thread_id"],
-                "group_ids": s["group_ids"], "contact_phone": s["contact_phone"], "token": token.strip()}, None
+        args = {"enabled": True, "chat_id": s["chat_id"], "thread_id": s["thread_id"],
+                "group_ids": s["group_ids"], "contact_phone": s["contact_phone"], "token": token.strip()}
+        if s["layout"] == "dm":
+            del args["thread_id"]
+        return args, None
 
     def _send(self, args) -> str:
-        answer = self._call(self._get_data_dir(), "bridge_configure", args, CALL_TIMEOUT)
+        # a direct chat (0.5.0) goes by its own operation: a sidecar of 0.4 does not know it and so never
+        # posts into a direct chat; it is told `enabled: false` by the old one
+        dm = args["enabled"] and settings(self._get_config)["layout"] == "dm"
+        answer = self._call(self._get_data_dir(), "bridge_configure_dm" if dm else "bridge_configure", args,
+                            CALL_TIMEOUT)
         status = answer.get("status") if isinstance(answer, dict) else None
         self._log("bridge_sync", enabled=args["enabled"], status=status)
         return str(status)

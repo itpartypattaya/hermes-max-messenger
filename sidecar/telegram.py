@@ -10,6 +10,7 @@ from .contract import TelegramError
 
 API = "https://api.telegram.org"
 VOICE_TIMEOUT = 60.0  # an upload of a few MB; text calls keep the short timeout
+FILE_TIMEOUT = 60.0   # a download of a file a person sent, up to 20 MB
 
 
 def message_payload(chat_id: int, text: str, thread_id=None, reply_to=None) -> dict:
@@ -92,6 +93,39 @@ class Telegram:
         if type(message_id) is not int:  # noqa: E721
             raise TelegramError(200)
         return message_id
+
+    async def create_forum_topic(self, chat_id: int, name: str) -> int:
+        """A new topic in a direct chat with the bot (Threaded Mode) or a forum: its thread id."""
+        result = await self._call("createForumTopic", {"chat_id": chat_id, "name": name})
+        thread_id = result.get("message_thread_id") if isinstance(result, dict) else None
+        if type(thread_id) is not int:  # noqa: E721
+            raise TelegramError(200)
+        return thread_id
+
+    async def get_file(self, file_id: str, max_bytes: int):
+        """(the bytes, Telegram's file path) of a file a person sent the bot; at most `max_bytes`
+        (a bot may fetch 20 MB). Anything else raises `TelegramError` (None: not reached)."""
+        import aiohttp
+        result = await self._call("getFile", {"file_id": file_id})
+        path = result.get("file_path") if isinstance(result, dict) else None
+        size = result.get("file_size") if isinstance(result, dict) else None
+        if not isinstance(path, str) or not path or (type(size) is int and size > max_bytes):  # noqa: E721
+            raise TelegramError(200)
+        data = bytearray()
+        try:
+            async with self._session.get(f"{API}/file/bot{self._token}/{path}", allow_redirects=False,
+                                         timeout=aiohttp.ClientTimeout(total=FILE_TIMEOUT)) as resp:
+                if resp.status != 200:
+                    raise TelegramError(resp.status)
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    data.extend(chunk)
+                    if len(data) > max_bytes:
+                        raise TelegramError(413)
+        except TelegramError:
+            raise
+        except Exception:  # network, timeout, TLS: the URL holds the token, so no text of it
+            raise TelegramError(None) from None
+        return bytes(data), path
 
     async def set_reaction(self, chat_id: int, message_id: int, emoji: str):
         await self._call("setMessageReaction", reaction_payload(chat_id, message_id, emoji))

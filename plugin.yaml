@@ -1,5 +1,5 @@
 name: max-messenger
-version: 0.4.1
+version: 0.5.0
 manifest_version: 2
 api_version: 1
 label: "MAX Messenger (unofficial, personal account)"
@@ -52,4 +52,4 @@ config_schema:
   bridge:
     type: dict
     default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: [], moderator_ids: [], group_ids: [], contact_phone: false}
-    description: "Mirror incoming MAX messages into one Telegram topic (dialogs, plus the MAX groups listed in group_ids); voice messages come as voice messages; a reply there by an allowed user goes back to MAX. '!скрыть' / '!вернуть' as a reply (allowed_user_ids and moderator_ids) hides a sender from the topic or shows them again. contact_phone: true shows phone numbers of shared contacts. Turning it on does not post the archive."
+    description: "Mirror incoming MAX messages into Telegram. A negative chat_id with thread_id: one topic of a group. A positive chat_id (a person's direct chat with the bot, Threaded Mode) and no thread_id: one topic per MAX chat, and anything the person writes in a topic goes to that MAX chat (text, photo, file, voice), never to the model. Group layout: voice messages come as voice messages; a reply there by an allowed user goes back to MAX. '!скрыть' / '!вернуть' as a reply (allowed_user_ids and moderator_ids) hides a sender from the topic or shows them again. contact_phone: true shows phone numbers of shared contacts. Turning it on does not post the archive."

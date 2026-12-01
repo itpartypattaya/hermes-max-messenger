@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.0 (unreleased) — the bridge in a direct chat with the bot, one topic per MAX chat
+- A positive `bridge.chat_id` puts the bridge in that person's direct chat with the bot (Threaded
+  Mode): one topic per MAX chat, opened for the dialogs of the last 14 days when it is turned on (first
+  post only, no archive) and for new chats with their first message. Every post of a chat goes to its
+  topic; nothing goes to the chat without a topic. The group layout of 0.4 is unchanged.
+- Anything the person writes in a topic goes to that MAX chat (`bridge_say`): text, photo, file, video,
+  voice (as voice, with its length), forwards with a "Переслано от" line. Stickers, round videos, GIFs,
+  contacts, locations, polls, albums, glued messages, quotes of another chat and "!"/"/" lines do not.
+  A file is fetched with `getFile` (20 MB) and uploaded by PyMax inside the send; a send is checked
+  only when MAX has the attachment.
+- The hook keeps every bridge topic (also one the bridge replaced) and every reply quoting MAX from
+  the model, whatever `enabled` says, and every topic of the chat when `bridge.db` cannot be read.
+- `topics` in `bridge.db` (rows never dropped, a replaced topic kept with `current = 0`) is a contract
+  for an install's own guard plugin (README).
+- A topic Telegram refuses is made again once; a chat whose topic cannot be made waits 10 minutes
+  without holding others (`deferred` in the state); three in a row stop the bridge.
+- New sidecar operations `bridge_configure_dm` and `bridge_say`; `bridge_configure` refuses a direct
+  chat, so no pair of 0.4 and 0.5 posts into a direct chat. Outcomes and command answers go to the
+  topic they belong to (the journal keeps `thread_id`).
+
 ## 0.4.1 (unreleased) — what goes to MAX is the person's own reply
 Found by a review (Codex gpt-6.2-astra) and checked on the Telegram adapter of Hermes 0.23.4:
 - A text reply to a bridge voice post was refused as media: the adapter caches the replied-to voice into
