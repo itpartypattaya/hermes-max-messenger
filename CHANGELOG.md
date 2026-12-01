@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1 (unreleased) — what goes to MAX is the person's own reply
+Found by a review (Codex gpt-6.2-astra) and checked on the Telegram adapter of Hermes 0.23.4:
+- A text reply to a bridge voice post was refused as media: the adapter caches the replied-to voice into
+  `media_urls`, retypes the event and adds a note with a file path to its text. The hook now takes the
+  text and the media of the reply itself (`event.raw_message`), so such a reply goes to MAX as typed.
+- Text messages sent within 1.5 s are glued by the adapter into one event (the first one's reply
+  target): two replies to two people could go to the first. A glued event now sends nothing and the
+  person is asked to send replies one by one.
+- A message with any line starting with "!" never goes to MAX (was: only the first line).
+
 ## 0.4.0 (unreleased) — voice, contacts, hiding senders
 - Bridge: a MAX voice message comes into the topic as a Telegram voice message (`sendVoice`, OGG/Opus
   from MAX, caption with who and how long). The file is fetched (https only, no redirects, 10 MB at

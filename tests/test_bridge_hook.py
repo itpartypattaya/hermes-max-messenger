@@ -284,6 +284,60 @@ class BotPostHookTest(CommandCase):
         self.assertIsNone(self.hook()(event=event(reply_to=str(BOT_POST))))
 
 
+def telegram_reply(text, *, typed=None, own=None, **own_media):
+    """An event as the Telegram adapter of Hermes 0.23.4 builds it: `raw_message` is the person's own
+    message; a reply to a post with media gets that media cached into `media_urls`, the event retyped
+    and a note added to its text (the typed text kept in `_telegram_typed_text`); text messages sent
+    within 1.5 s are glued into one event whose `raw_message` is the first of them."""
+    e = event(text=text, media_urls=["/home/x/.hermes/cache/audio/a.ogg"] if "Replied-to" in text else [],
+              message_type="audio" if "Replied-to" in text else "text")
+    raw = {k: None for k in ("photo", "voice", "audio", "video", "document", "sticker", "video_note",
+                             "animation", "contact", "location", "poll")}
+    raw.update(own_media)
+    e.raw_message = types.SimpleNamespace(text=own, caption=None, **raw)
+    if typed is not None:
+        e._telegram_typed_text = typed
+    return e
+
+
+class AdapterShapeTest(HookCase):
+    """0.4.1: what the hook sends is the person's own reply, not what the adapter made of it."""
+
+    NOTE = "\n[Replied-to audio 'voice.ogg' saved at: /home/x/.hermes/cache/audio/a.ogg]"
+
+    def test_a_text_reply_to_a_voice_post_goes_to_max_as_that_text(self):
+        e = telegram_reply("Перезвоню вечером" + self.NOTE, typed="Перезвоню вечером", own="Перезвоню вечером")
+        self.assertEqual(self.hook()(event=e)["action"], "skip")
+        self.assertEqual(len(self.calls.made), 1)
+        args = self.calls.made[0][1]
+        self.assertEqual((args["text"], args["media"]), ("Перезвоню вечером", False))
+
+    def test_the_reply_s_own_media_still_counts_as_media(self):
+        e = telegram_reply("подпись", own=None, voice=object())
+        e.raw_message.caption = "подпись"
+        self.hook()(event=e)
+        self.assertIs(self.calls.made[0][1]["media"], True)
+
+    def test_two_replies_glued_together_send_nothing_and_say_so(self):
+        e = telegram_reply("Да, жду\nНет, не смогу", own="Да, жду")
+        self.assertEqual(self.hook()(event=e)["action"], "skip")
+        self.assertEqual(self.calls.made, [])
+        self.assertEqual(len(self.notices), 1)
+        self.assertIn("❌", self.notices[0][2])
+        self.assertIn("по одному", self.notices[0][2])
+
+    def test_a_command_glued_to_a_reply_sends_nothing(self):
+        e = telegram_reply("Да, жду\n!скрыть", own="Да, жду")
+        self.assertEqual(self.hook()(event=e)["action"], "skip")
+        self.assertEqual(self.calls.made, [])
+        self.assertEqual(len(self.notices), 1)
+
+    def test_a_line_starting_with_a_bang_anywhere_is_never_sent(self):
+        e = telegram_reply("Привет\n!скрыть", own="Привет\n!скрыть")
+        self.assertEqual(self.hook()(event=e)["action"], "skip")
+        self.assertEqual(self.calls.made, [])
+
+
 class NoticeTest(unittest.TestCase):
     """The hook's own ❌ when the sidecar cannot answer: one Bot API call, in a thread, never raising."""
 

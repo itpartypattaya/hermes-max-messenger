@@ -16,6 +16,12 @@
   by a person in `bridge.moderator_ids` (or `allowed_user_ids`) go to the sidecar
   (`bridge_command`); anything else after "!" gets a hint. A reply to another post of the bot (gap
   note, summary, answers; kept in `bridge.db` since 0.4.0) is taken too, so it never reaches the model.
+- What goes to MAX is the person's own reply (`event.raw_message`), not what the Telegram adapter made
+  of it (checked on Hermes 0.23.4): a reply to a post with media gets that media cached into
+  `media_urls`, the event retyped and a note with a file path added to its text; text messages sent
+  within 1.5 s are glued into one event. So "media" is the reply's own attachment, the text is its
+  own text, and a glued event sends nothing (the person is asked to send replies one by one). Any line
+  starting with "!" keeps the whole message from MAX.
 """
 from pathlib import Path
 from typing import Callable
@@ -37,9 +43,29 @@ HINT = ("❓ Не понял команду. Ответом на сообщен�
         "!вернуть — показывать снова. Сообщения с «!» в MAX не уходят.")
 COMMAND_NOT_DONE = "❌ Команда не выполнена: мост в MAX сейчас не работает. Повторите позже."
 COMMAND_NOT_READY = "❌ Команда не выполнена: мост в MAX ещё запускается. Повторите через минуту."
+GLUED = ("❌ Не отправлено: несколько сообщений пришли почти одновременно и склеились. Отправьте ответы "
+         "по одному, с паузой в пару секунд.")
+TYPED_ATTR = "_telegram_typed_text"  # Telegram adapter of Hermes 0.23.4: the text typed, before media notes
+OWN_MEDIA = ("photo", "voice", "audio", "video", "document", "sticker", "video_note", "animation", "contact",
+             "location", "poll")
 BOT_POST = ("ℹ️ Это служебное сообщение моста, в MAX ничего не ушло. Чтобы ответить человеку, "
             "ответьте на его сообщение из MAX.")
 SKIP = {"action": "skip", "reason": "max_bridge"}
+
+
+def _reply_of(event):
+    """(the text of the turn as typed, the reply's own text or None without `raw_message`, own media)."""
+    typed = getattr(event, TYPED_ATTR, None)
+    if not isinstance(typed, str):
+        typed = str(getattr(event, "text", "") or "")
+    raw = getattr(event, "raw_message", None)
+    if raw is None or not hasattr(raw, "text"):
+        media = bool(getattr(event, "media_urls", None)) or (
+            str(getattr(getattr(event, "message_type", None), "value", "text")) not in TEXT_TYPES)
+        return typed, None, media
+    own = raw.text if isinstance(raw.text, str) else getattr(raw, "caption", None)
+    media = any(getattr(raw, kind, None) is not None for kind in OWN_MEDIA)
+    return typed, own if isinstance(own, str) else "", media
 
 
 def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts: Drafts,
@@ -73,12 +99,10 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
                 pattern_key_ok=True, kwargs=sorted(kwargs))
         return None
 
-    def _hand_over(bridge, event, reply_to: int, reply_id):
+    def _hand_over(bridge, text: str, media: bool, reply_to: int, reply_id):
         """The reply of an allowed person → the sidecar; when it cannot answer, say so in the topic."""
-        media = bool(getattr(event, "media_urls", None)) or (
-            str(getattr(getattr(event, "message_type", None), "value", "text")) not in TEXT_TYPES)
         args = {"tg_chat_id": bridge["chat_id"], "tg_message_id": reply_id, "reply_to": reply_to,
-                "text": str(getattr(event, "text", "") or ""), "media": media}
+                "text": text, "media": media}
         answer = call(get_data_dir(), "bridge_reply", args, CALL_TIMEOUT)
         status = answer.get("status") if isinstance(answer, dict) else None
         log("bridge_reply", status=status, media=media)
@@ -130,8 +154,8 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
                 return None
             user_id = str(getattr(source, "user_id", "") or "")
             reply_id = bridge_settings.number(getattr(event, "message_id", None))
-            text = str(getattr(event, "text", "") or "")
-            if text.lstrip().startswith("!"):
+            text, own, media = _reply_of(event)
+            if any(line.lstrip().startswith("!") for line in text.splitlines()):
                 if user_id in bridge["moderator_ids"] and reply_id is not None:
                     _command(bridge, text, reply_to, reply_id)
                 else:
@@ -141,7 +165,11 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
                     notify(bridge, reply_id, BOT_POST)
                 log("bridge_reply", status="bot_post")
             elif user_id in bridge["allowed_user_ids"] and reply_id is not None:
-                _hand_over(bridge, event, reply_to, reply_id)
+                if own is not None and own.strip() != text.strip():
+                    log("bridge_reply", status="glued")
+                    notify(bridge, reply_id, GLUED)
+                else:
+                    _hand_over(bridge, text if own is None else own, media, reply_to, reply_id)
             else:
                 log("bridge_reply", status="not_allowed")
         except Exception as exc:  # fail closed inside the bridge topic: see the module docstring
