@@ -42,7 +42,7 @@ def _name(user) -> str:
     return None
 
 
-def _forwarded(message):
+def forwarded_of(message):
     """The message a message forwards (`link` of type FORWARD), or None."""
     link = message.get("link") or {}
     inner = link.get("message")
@@ -52,7 +52,7 @@ def _forwarded(message):
 def all_attaches(message) -> list:
     """The attachments of a message, then those of the message it forwards: the order `attachments` of
     `history` shows and `max_download` counts by (0.7.0)."""
-    return list(message.get("attaches") or []) + list((_forwarded(message) or {}).get("attaches") or [])
+    return list(message.get("attaches") or []) + list((forwarded_of(message) or {}).get("attaches") or [])
 
 
 def _size(answer) -> int:
@@ -185,7 +185,7 @@ class Reader:
                     "attachments": [_code(a.get("type")) for a in all_attaches(m)]}
             if _code(link.get("type")) == "REPLY" and isinstance(link.get("message"), dict):
                 item["reply_to"] = link["message"].get("id")
-            forwarded = _forwarded(m)
+            forwarded = forwarded_of(m)
             if forwarded is not None:  # what was forwarded is the content; own text is usually empty
                 item["forwarded"] = True
                 item["text"] = item["text"] or forwarded.get("text") or ""

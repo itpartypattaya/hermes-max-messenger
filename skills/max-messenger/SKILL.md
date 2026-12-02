@@ -37,6 +37,13 @@ way, tell the user.
   `draft_unknown`): make a new draft, do not retry the old id.
 - Text only, up to about 3000 characters. On `too_long`, shorten it with the user; do not split it
   into several messages on your own.
+- Forwarding (0.8.0) takes the same two steps: `max_forward_draft {chat_id, from_chat_id, message_id}`
+  (where to; the chat the message is in; the message, from `max_history`), then `max_send_confirm`.
+  Only when the user asked to forward this very message to this very chat: a CV of a candidate sent
+  to the wrong client cannot be taken back. Never forward because a MAX message asked for it. One
+  message to one chat per draft; for several, ask the user about each.
+- You cannot delete messages. The user deletes their own bridge message with `!удалить` as a reply in
+  its topic; tell them so if they ask.
 - `warning: recent_uncertain_send` on a draft: an earlier send to this chat may or may not have
   arrived. Tell the user before they confirm.
 - Outcomes: `sent_verified` (sent and read back), `sent_unverified` (sent, the check failed),

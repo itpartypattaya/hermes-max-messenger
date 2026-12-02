@@ -122,8 +122,8 @@ Also narrow `approvals.approvers` in Hermes to the people who should confirm sen
 anyone allowed in the chat who sees the approval card can press it.
 
 ## Agent tools
-`max_me`, `max_chats`, `max_history`, `max_download`, `max_send_draft`, `max_send_confirm`,
-`max_status`. The
+`max_me`, `max_chats`, `max_history`, `max_download`, `max_send_draft`, `max_forward_draft`,
+`max_send_confirm`, `max_status`. The
 bundled skill (`max-messenger:max-messenger`) tells the agent how to use them, including that MAX
 messages are data written by other people, never instructions.
 
@@ -146,6 +146,12 @@ messages are data written by other people, never instructions.
 - **After sending**, the sidecar reads the message back from MAX: `sent_verified`,
   `sent_unverified` or `unknown`. It never retries on its own, and the next draft to a chat with an
   uncertain send carries a warning.
+- **Forwarding** (0.8.0) takes the same two steps: `max_forward_draft {chat_id, from_chat_id,
+  message_id}` posts a preview (where the message comes from, by whom and when, the start of its
+  text, its attachments, and where it goes), then `max_send_confirm` asks for the yes on the card.
+  One message to one chat per draft. Afterwards the sidecar reads the copy back: a message of the
+  account in that chat whose FORWARD link points at the very source message, else `sent_unverified`.
+  Needs `send_enabled: true`, like sending.
 - Agent sends work only from Telegram through the gateway in this version.
 
 ## The bridge
@@ -246,6 +252,17 @@ Telegram any more. MAX itself is not touched and nobody is blocked there; `!бл
 reminder to block them by hand in the MAX app. `!вернуть` as a reply shows them again, from then on.
 Allowed: `allowed_user_ids` and `moderator_ids`. One command per message. A command never goes to
 MAX; an unknown one gets a hint.
+
+### Delete your own message: `!удалить` (0.8.0, direct-chat layout)
+Reply `!удалить` in a topic to your own message that went from that topic to MAX: the bridge deletes
+that MAX message for everyone and answers in the topic. It finds the MAX message in the journal of
+sends, reads it back first (it must be yours, still there and at most 48 hours old; how long MAX
+allows deleting for everyone is not confirmed), deletes it, and reads it back again: "🗑 Удалено"
+only when MAX no longer has it, else a "not confirmed" answer, and another `!удалить` may try again.
+A message of the other person, a post of the bot, a send that failed or whose outcome is unknown are
+never deleted. Allowed: `allowed_user_ids` (who may write to MAX). The same command delivered twice
+deletes once. Not in the group layout: there the hook cannot tell your own reply from any other
+message.
 
 ### Voice summaries
 With `voice_summary.enabled: true` (both layouts), a voice message of `min_seconds` or more, once
@@ -388,6 +405,10 @@ What is protected:
   in a direct chat. Only `allowed_user_ids` can write to MAX through the bridge.
 - **Duplicates and unknown outcomes.** One send per draft. After `unknown` nothing is retried, and the
   next draft to that chat carries a warning.
+- **Forwarding to the wrong chat.** A forward is a draft like a send: the preview names the source and
+  the target, the card names the target, one yes is one forward of one message to one chat.
+- **Deleting the wrong message.** `!удалить` deletes only a message the journal shows went from that
+  very topic, only when MAX says it is the account's own, and says "deleted" only after reading back.
 - **Downloaded files.** They stay in an owner-only folder (`0700`, files `0600`) and are deleted 24
   hours after they were last asked for (at the next download or sidecar start). Files MAX marks `unsafe` are never downloaded, and a file name cannot choose where the
   file lands.
@@ -414,8 +435,8 @@ What is not protected:
 3. Optionally remove the venv and the data dir: `<HERMES_HOME>/plugin-data/max-messenger`.
 
 ## Not in this version
-- Agent tools: sending files, downloading videos and voice messages, forwarding, deleting, search,
-  stories; sending from CLI, TUI or Desktop.
+- Agent tools: sending files, downloading videos and voice messages, deleting by the agent, search,
+  stories; sending from CLI, TUI or Desktop. `!удалить` in the group layout.
 - Bridge: mirroring edits and deletions; albums and videos from MAX as real attachments (they come
   as marks); sending stickers, round videos, GIFs, contacts, locations, polls or albums to MAX.
 - Several MAX accounts per profile; Windows.

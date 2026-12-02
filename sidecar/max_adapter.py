@@ -164,6 +164,20 @@ class MaxAdapter:
             raise NotSent() from None
         return message.model_dump()
 
+    async def forward_message(self, chat_id, message_id, source_chat_id) -> dict:
+        """Forward one message to `chat_id` (0.8.0): the new message of the account, `link` of type FORWARD.
+        An error answer of the server is `NotSent`; anything else leaves the outcome unknown, as a send."""
+        try:
+            message = await self._client.forward_message(chat_id, message_id, source_chat_id)
+        except ApiError:
+            raise NotSent() from None
+        return message.model_dump()
+
+    async def delete_message(self, chat_id, message_id):
+        """Delete one own message for everyone (0.8.0, `!удалить`). PyMax 2.5.0 answers only "taken"
+        (`MSG_DELETE`): the caller reads the message back to know the outcome."""
+        await self._client.delete_message(chat_id, [message_id], for_me=False)
+
     @staticmethod
     def canonical(text):
         """What PyMax makes of the text before sending: (clean text, formatting elements)."""

@@ -106,7 +106,8 @@ def make_dispatcher(data_dir: Path):
     spawn(conn.start())
     return protocol.Dispatcher({"status": status, "reconnect": reconnect, "me": reader.me,
                                 "chats": reader.chats, "history": reader.history, "download": downloader.download,
-                                "prepare": sender.prepare, "send": sender.send, "cancel": sender.cancel,
+                                "prepare": sender.prepare, "prepare_forward": sender.prepare_forward,
+                                "send": sender.send, "cancel": sender.cancel,
                                 "outcome": sender.outcome, "bridge_configure": incoming.configure,
                                 "bridge_configure_dm": incoming.configure_dm, "bridge_say": incoming.say,
                                 "bridge_reply": incoming.reply, "bridge_command": incoming.command},

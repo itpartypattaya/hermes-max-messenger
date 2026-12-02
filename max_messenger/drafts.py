@@ -24,6 +24,7 @@ class Draft:
     length: int
     created: float
     approved: bool = False
+    kind: str = "send"  # "send" | "forward" (0.8.0): what the card names
 
 
 class Drafts:
@@ -32,10 +33,10 @@ class Drafts:
         self._lock = threading.Lock()
         self._by_id: dict[str, Draft] = {}
 
-    def create(self, session_key: str, draft_id: str, chat_id: int, title, length: int) -> Draft:
+    def create(self, session_key: str, draft_id: str, chat_id: int, title, length: int, kind: str = "send") -> Draft:
         with self._lock:
             self._drop_session(session_key)
-            draft = Draft(draft_id, session_key, chat_id, title, length, self._clock())
+            draft = Draft(draft_id, session_key, chat_id, title, length, self._clock(), kind=kind)
             self._by_id[draft_id] = draft
             return draft
 

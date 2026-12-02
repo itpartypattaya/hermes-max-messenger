@@ -4,11 +4,15 @@ Names and quotes come from other people: control, format (bidi, zero-width) and 
 separator characters are shown as visible codes (`sidecar/text.py`), so a name cannot add lines or
 reorder the text around it. The message text itself is shown exactly as it will be sent.
 """
+import time
+
 from ..sidecar.text import utf16_len, visible  # noqa: F401 - utf16_len is used by tools.py
 
 LIMIT_UTF16 = 3000  # Telegram counts UTF-16 units and allows 4096; the rest is room for its markup
 CARD_NAME_CHARS = 60
 _TYPES = {"DIALOG": "личный чат", "CHAT": "группа", "CHANNEL": "канал"}
+_ATTACHMENTS = {"PHOTO": "фото", "FILE": "файл", "VIDEO": "видео", "AUDIO": "голосовое", "STICKER": "стикер",
+                "CONTACT": "контакт", "SHARE": "ссылка", "LOCATION": "геопозиция"}
 
 
 def _title(chat: dict) -> str:
@@ -38,10 +42,42 @@ def preview(draft: dict, text: str) -> str:
     return "\n".join(lines) + "\n\n" + text
 
 
-def card(draft_id: str, title, length: int) -> str:
+def _kind(chat: dict) -> str:
+    kind = _TYPES.get(chat.get("type"), "чат")
+    if chat.get("type") == "CHAT" and chat.get("participants"):
+        kind += f", участников: {chat['participants']}"
+    return kind
+
+
+def forward_preview(draft: dict) -> str:
+    """The preview of a `prepare_forward` answer (0.8.0): where from, by whom, what, then where to. A text
+    of another person is one line here, cut by the sidecar; names and texts are made visible."""
+    chat, source = draft["chat"], draft["source"]
+    sender = visible(source.get("sender_name") or "неизвестно")
+    when = time.strftime(", %d.%m %H:%M", time.localtime(source["time"] / 1000)) if source.get("time") else ""
+    text = visible(" ".join(str(source.get("text") or "").split()))
+    what = f"«{text}»" if text else "без текста"
+    attachments = [_ATTACHMENTS.get(a, "вложение") for a in source.get("attachments") or []]
+    if attachments:
+        what += " + " + ", ".join(attachments)
+    lines = [f"MAX · пересылка, черновик {short_number(draft['draft_id'])}",
+             f"Откуда: {_title(source)} ({_kind(source)}) · {sender}{when}",
+             f"Что: {what}",
+             f"Куда: {_title(chat)} ({_kind(chat)}, chat_id {chat['chat_id']})"]
+    if draft.get("warning") == "recent_uncertain_send":
+        lines.append("⚠️ За последние сутки в этот чат была отправка с неясным исходом. "
+                     "Проверьте переписку, прежде чем подтверждать.")
+    lines.append("Перешлётся только после подтверждения на карточке.")
+    return "\n".join(lines)
+
+
+def card(draft_id: str, title, length: int, kind: str = "send") -> str:
     """The summary on the approval card: one line, at most 400 characters."""
     name = visible(title) if title else "без названия"
     if len(name) > CARD_NAME_CHARS:
         name = name[:CARD_NAME_CHARS - 1] + "…"
+    if kind == "forward":
+        return (f"MAX: переслать сообщение (черновик {short_number(draft_id)}) → {name}. "
+                f"Откуда и что — сообщением выше.")
     return (f"MAX: отправить черновик {short_number(draft_id)} → {name} ({length} симв.). "
             f"Полный текст — сообщением выше.")

@@ -9,6 +9,9 @@ Order of a send (`deliver`, shared with bridge replies): journal `started` (on d
 `send_message` → journal `sent` with the MAX id → read the message back → `sent_verified` when
 sender, chat, id, text, formatting and the reply link match, else `sent_unverified`. An exception without an id is `unknown`: MAX may have the message,
 so it is never sent again. `NotSent` (MAX answered with an error) is `failed_before_send`.
+
+Forwarding (0.8.0, `prepare_forward`): a draft of another kind, the same steps; the copy counts as checked when
+it is a message of the account in the target chat whose FORWARD link points at the source chat and message.
 """
 import asyncio
 import logging
@@ -18,6 +21,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .contract import NotSent, NotUploaded
+from .read import all_attaches, forwarded_of
 
 logger = logging.getLogger("max_messenger.sidecar.send")
 
@@ -35,8 +39,10 @@ HINTS = {
     "reconnecting": "The sidecar is reconnecting to MAX. Try again in a minute.",
     "starting": "The sidecar is connecting to MAX. Try again in a few seconds.",
     "max_timeout": "MAX did not answer in time. Try again later.",
-    "invalid_arguments": "Check the arguments: chat_id and reply_to are integers from max_chats and "
-                         "max_history, text is not empty.",
+    "invalid_arguments": "Check the arguments: chat_id, reply_to, from_chat_id and message_id are integers "
+                         "from max_chats and max_history, text is not empty.",
+    "message_not_found": "MAX does not have this message in that chat. Take from_chat_id and message_id from "
+                         "max_chats and max_history.",
     "chat_not_found": "MAX does not know this chat_id. Take it from max_chats.",
     "reply_not_found": "MAX does not have this message in the chat. Take reply_to from max_history.",
     "draft_unknown": "No such draft here (wrong id, another session, or the sidecar restarted). "
@@ -95,7 +101,7 @@ ATTACH_TYPES = {"photo": "PHOTO", "document": "FILE", "audio": "FILE", "video": 
 
 
 async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, account_id, timeout,
-                  fields, track=lambda state, message_id: None, label=None, attachment=None):
+                  fields, track=lambda state, message_id: None, label=None, attachment=None, forward=None):
     """Send one message at most once and check it; the final state and the MAX message id.
 
     Used by agent sends (`Sender`) and bridge replies. Every state is on disk before the next step;
@@ -103,6 +109,7 @@ async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, 
     `attachment` (bridge, 0.5.0): `{"kind", "data", "name", "duration"}`, uploaded by PyMax inside the
     send; MAX not taking it means not sent (`NotUploaded`), and the send is checked only when the
     message read back has an attachment of that kind.
+    `forward` (0.8.0): `(source chat, source message)`: the message is forwarded instead of a text sent.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -116,7 +123,9 @@ async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, 
 
     step("started")
     try:
-        if attachment is None:
+        if forward is not None:
+            sent = await asyncio.wait_for(adapter.forward_message(chat_id, forward[1], forward[0]), timeout=timeout)
+        elif attachment is None:
             sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to), timeout=timeout)
         else:
             sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to, attachment=attachment),
@@ -138,8 +147,12 @@ async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, 
     except Exception as exc:  # the message is in MAX; only the check could not be made
         logger.warning("send %s: read back failed (%s)", label, type(exc).__name__)
         back = None
-    if _matches(back, chat_id=chat_id, reply_to=reply_to, canonical=canonical, account_id=account_id,
-                message_id=message_id, attach=None if attachment is None else ATTACH_TYPES[attachment["kind"]]):
+    if forward is not None:
+        ok = _forwards(back, chat_id=chat_id, account_id=account_id, message_id=message_id, source=forward)
+    else:
+        ok = _matches(back, chat_id=chat_id, reply_to=reply_to, canonical=canonical, account_id=account_id,
+                      message_id=message_id, attach=None if attachment is None else ATTACH_TYPES[attachment["kind"]])
+    if ok:
         return step("sent_verified", message_id)
     return step("sent_unverified", message_id, reason="mismatch" if back else "not_read_back")
 
@@ -161,6 +174,30 @@ def _matches(back, *, chat_id, reply_to, canonical, account_id, message_id, atta
             and _elements(back.get("elements")) == _elements(elements) and reply_ok)
 
 
+def _forwards(back, *, chat_id, account_id, message_id, source) -> bool:
+    """The copy read back is ours, in the target chat, and forwards the very source message (0.8.0)."""
+    if not back:
+        return False
+    link = back.get("link") or {}
+    inner = link.get("message") if isinstance(link.get("message"), dict) else {}
+    return (back.get("id") == message_id and back.get("sender") == account_id and back.get("chat_id") == chat_id
+            and _code(link.get("type")) == "FORWARD" and link.get("chat_id") == source[0]
+            and inner.get("id") == source[1])
+
+
+def _title(chat, names, me) -> Optional[str]:
+    """How a person knows a chat: a dialog by the other person (yourself in the chat with yourself)."""
+    if _code(chat.get("type")) == "DIALOG":
+        others = [p for p in (chat.get("participants") or {}) if p != me.get("id")]
+        return names.get(others[0] if others else me.get("id"))
+    return chat.get("title")
+
+
+def _quote(text) -> str:
+    text = text or ""
+    return text[:QUOTE_CHARS] + "…" if len(text) > QUOTE_CHARS else text
+
+
 @dataclass
 class _Draft:
     draft_id: str
@@ -175,6 +212,8 @@ class _Draft:
     state: str = "prepared"
     message_id: Optional[int] = None
     finished: Optional[float] = None
+    kind: str = "send"                      # "send" | "forward" (0.8.0)
+    source: Optional[tuple] = None          # a forward: (source chat, source message)
 
 
 class Sender:
@@ -268,32 +307,79 @@ class Sender:
         if reply_to is not None and quoted is None:
             return _fail("reply_not_found")
         names[me.get("id")] = _name(me)
+        draft = self._new_draft(session_key, chat_id, text, reply_to, adapter.canonical(text), status)
+        answer = {"ok": True, "status": "draft_ready", "draft_id": draft.draft_id, "expires_in": self._ttl,
+                  "chat": self._chat_view(chat, names, me), "reply_to": None,
+                  "warning": "recent_uncertain_send" if self._recent_uncertain(chat_id) else None}
+        if quoted is not None:
+            answer["reply_to"] = {"id": reply_to, "sender_name": names.get(quoted.get("sender")),
+                                  "text": _quote(quoted.get("text"))}
+        return answer
 
-        title = chat.get("title")
-        if _code(chat.get("type")) == "DIALOG":
-            others = [p for p in (chat.get("participants") or {}) if p != me.get("id")]
-            title = names.get(others[0] if others else me.get("id"))
-
+    def _new_draft(self, session_key, chat_id, text, reply_to, canonical, status, **kind):
+        """One pending draft per session: the older one is closed as `superseded`."""
         self._forget_old()
         for old in self._drafts.values():
             if old.session_key == session_key and old.state == "prepared":
                 self._finish(old, "superseded")
-        draft = _Draft(secrets.token_hex(8), session_key, chat_id, text, reply_to, adapter.canonical(text),
-                       status["generation"], status["account_id"], self._clock())
+        draft = _Draft(secrets.token_hex(8), session_key, chat_id, text, reply_to, canonical,
+                       status["generation"], status["account_id"], self._clock(), **kind)
         self._journal.record(draft.draft_id, "prepared", chat_id=chat_id, source="tool")
         self._drafts[draft.draft_id] = draft
+        return draft
 
-        answer = {"ok": True, "status": "draft_ready", "draft_id": draft.draft_id, "expires_in": self._ttl,
-                  "chat": {"chat_id": chat_id, "type": _code(chat.get("type")), "title": title,
-                           "participants": chat.get("participants_count")},
-                  "reply_to": None,
-                  "warning": "recent_uncertain_send" if self._recent_uncertain(chat_id) else None}
-        if quoted is not None:
-            quote = quoted.get("text") or ""
-            if len(quote) > QUOTE_CHARS:
-                quote = quote[:QUOTE_CHARS] + "…"
-            answer["reply_to"] = {"id": reply_to, "sender_name": names.get(quoted.get("sender")), "text": quote}
-        return answer
+    @staticmethod
+    def _chat_view(chat, names, me) -> dict:
+        return {"chat_id": chat["id"], "type": _code(chat.get("type")), "title": _title(chat, names, me),
+                "participants": chat.get("participants_count")}
+
+    async def prepare_forward(self, args):
+        """A draft of forwarding one message to one chat (0.8.0): where from, what, where to. Forwards nothing."""
+        session_key = self._session(args)
+        chat_id, source_chat_id, message_id = args.get("chat_id"), args.get("from_chat_id"), args.get("message_id")
+        if (session_key is None or not _int(chat_id) or not _int(source_chat_id) or not _int(message_id)
+                or message_id <= 0):
+            return _fail("invalid_arguments")
+        adapter, refused = self._adapter()
+        if refused:
+            return refused
+        me = adapter.me()
+        status = self._conn.status()
+
+        async def look_up():
+            target = await adapter.chat(chat_id)
+            source_chat = await adapter.chat(source_chat_id)
+            source = await adapter.get_message(source_chat_id, message_id) if source_chat is not None else None
+            wanted = set()
+            for chat in (target, source_chat):
+                if chat is not None and _code(chat.get("type")) == "DIALOG":
+                    wanted |= {p for p in (chat.get("participants") or {}) if p != me.get("id")}
+            if source and _int(source.get("sender")) and source["sender"] != me.get("id"):
+                wanted.add(source["sender"])
+            users = await adapter.users(sorted(wanted)) if wanted else []
+            return target, source_chat, source, {u["id"]: _name(u) for u in users}
+
+        try:
+            target, source_chat, source, names = await asyncio.wait_for(look_up(), timeout=self._timeout)
+        except asyncio.TimeoutError:
+            return _fail("max_timeout")
+        if target is None:
+            return _fail("chat_not_found")
+        if source_chat is None or source is None:
+            return _fail("message_not_found")
+        names[me.get("id")] = _name(me)
+        draft = self._new_draft(session_key, chat_id, "", None, None, status, kind="forward",
+                                source=(source_chat_id, message_id))
+        inner = forwarded_of(source) or {}
+        return {"ok": True, "status": "draft_ready", "draft_id": draft.draft_id, "expires_in": self._ttl,
+                "kind": "forward", "chat": self._chat_view(target, names, me),
+                "source": {"chat_id": source_chat_id, "type": _code(source_chat.get("type")),
+                           "title": _title(source_chat, names, me), "message_id": message_id,
+                           "sender_name": names.get(source.get("sender")),
+                           "time": source.get("time") if _int(source.get("time")) else None,
+                           "text": _quote(source.get("text") or inner.get("text")),
+                           "attachments": [_code(a.get("type")) for a in all_attaches(source)]},
+                "warning": "recent_uncertain_send" if self._recent_uncertain(chat_id) else None}
 
     async def cancel(self, args):
         session_key, draft_id = self._session(args), args.get("draft_id")
@@ -338,7 +424,8 @@ class Sender:
 
         await deliver(adapter, self._journal, draft.draft_id, chat_id=draft.chat_id, text=draft.text,
                       reply_to=draft.reply_to, canonical=draft.canonical, account_id=draft.account_id,
-                      timeout=self._timeout, fields={"source": "tool"}, track=track)
+                      timeout=self._timeout, fields={"source": "tool"}, track=track,
+                      forward=draft.source if draft.kind == "forward" else None)
         return self._answer(draft)
 
     async def outcome(self, args):

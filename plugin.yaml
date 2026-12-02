@@ -1,5 +1,5 @@
 name: max-messenger
-version: 0.7.0
+version: 0.8.0
 manifest_version: 2
 api_version: 1
 label: "MAX Messenger (unofficial, personal account)"
@@ -23,6 +23,7 @@ provides_tools:
   - max_history
   - max_download
   - max_send_draft
+  - max_forward_draft
   - max_send_confirm
   - max_status
 provides_hooks:
@@ -53,4 +54,4 @@ config_schema:
   bridge:
     type: dict
     default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: [], moderator_ids: [], group_ids: [], contact_phone: false, voice_summary: {enabled: false, min_seconds: 60, hermes: ""}, media: {enabled: false, max_mb: 20}}
-    description: "Mirror incoming MAX messages into Telegram. A negative chat_id with thread_id: one topic of a group. A positive chat_id (a person's direct chat with the bot, Threaded Mode) and no thread_id: one topic per MAX chat, and anything the person writes in a topic goes to that MAX chat (text, photo, file, voice), never to the model. Group layout: voice messages come as voice messages; a reply there by an allowed user goes back to MAX. '!скрыть' / '!вернуть' as a reply (allowed_user_ids and moderator_ids) hides a sender from the topic or shows them again. contact_phone: true shows phone numbers of shared contacts. voice_summary.enabled: true adds two lines about a voice message of min_seconds or more to its caption, in either layout (Hermes speech-to-text and the model of auxiliary.max_voice_summary; the voice goes to those providers). media.enabled: true posts a MAX message with one photo or one file as a Telegram photo or document (up to max_mb, 1-50, default 20) in either layout, so files of other people land in the cloud of Telegram (in the group layout, before every member); files MAX marks unsafe, bigger ones, albums and videos stay text. Turning it on does not post the archive."
+    description: "Mirror incoming MAX messages into Telegram. A negative chat_id with thread_id: one topic of a group. A positive chat_id (a person's direct chat with the bot, Threaded Mode) and no thread_id: one topic per MAX chat, and anything the person writes in a topic goes to that MAX chat (text, photo, file, voice), never to the model. Group layout: voice messages come as voice messages; a reply there by an allowed user goes back to MAX. '!скрыть' / '!вернуть' as a reply (allowed_user_ids and moderator_ids) hides a sender from the topic or shows them again; in a topic of the direct chat, '!удалить' as a reply to one's own message that went to MAX from there deletes it in MAX for everyone (allowed_user_ids, up to 48 hours). contact_phone: true shows phone numbers of shared contacts. voice_summary.enabled: true adds two lines about a voice message of min_seconds or more to its caption, in either layout (Hermes speech-to-text and the model of auxiliary.max_voice_summary; the voice goes to those providers). media.enabled: true posts a MAX message with one photo or one file as a Telegram photo or document (up to max_mb, 1-50, default 20) in either layout, so files of other people land in the cloud of Telegram (in the group layout, before every member); files MAX marks unsafe, bigger ones, albums and videos stay text. Turning it on does not post the archive."

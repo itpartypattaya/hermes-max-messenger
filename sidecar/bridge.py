@@ -136,16 +136,30 @@ SAID = {  # answers to commands
     "not_a_bridge_message": "❓ Это не пост моста — команда ничего не изменила. Ответьте ею на сообщение из MAX.",
     "unknown_sender": "❓ Не удалось понять, чьё это сообщение, — команда ничего не изменила. Ответьте ею на "
                       "более свежее сообщение этого человека.",
+    # `!удалить` (0.8.0)
+    "deleted": "🗑 Удалено в MAX у всех.",
+    "delete_unverified": "⚠️ MAX не подтвердил удаление — проверьте в приложении. Повторить можно ещё одним "
+                         "«!удалить».",
+    "already_deleted": "🗑 Этого сообщения в MAX уже нет.",
+    "not_own_message": "❓ «!удалить» — ответом на ваше собственное сообщение, которое ушло отсюда в MAX. "
+                       "Ничего не удалено.",
+    "not_sent": "❓ Это сообщение не ушло в MAX или его исход неизвестен — удалять нечего. Проверьте в MAX.",
+    "too_old": "❌ Сообщение старше 48 часов — мост его не удаляет. Удалите его в приложении MAX.",
+    "delete_not_done": "❌ Не удалено: MAX сейчас не отвечает. Повторите позже.",
+    "delete_busy": "⏳ Это сообщение уже удаляется.",
 }
-COMMANDS = {"hide", "unhide"}
+COMMANDS = {"hide", "unhide", "delete"}
+DELETABLE = {"sent_verified", "sent_unverified", "delete_unverified"}
+DELETE_WINDOW_MS = 48 * 3600 * 1000  # "for everyone" in MAX: how long it works is not confirmed live
 REPLY_FIELDS = ("tg_chat_id", "tg_message_id", "reply_to")
 # the bridge in a direct chat with the bot (0.5.0): one topic per MAX chat
 TOPIC_NAME = 128  # Telegram's limit for a topic name
 NO_TITLE = "без названия"
 INTRO = ("Переписка с {name} в MAX. Всё, что вы напишете здесь, уйдёт этому человеку в MAX. С ассистентом — "
-         "в других темах. Команды ответом на сообщение человека: !скрыть, !вернуть.")
+         "в других темах. Команды ответом на сообщение человека: !скрыть, !вернуть; на своё: !удалить.")
 INTRO_GROUP = ("Переписка группы «{name}» в MAX. Всё, что вы напишете здесь, уйдёт в эту группу в MAX. "
-               "С ассистентом — в других темах. Команды ответом на сообщение человека: !скрыть, !вернуть.")
+               "С ассистентом — в других темах. Команды ответом на сообщение человека: !скрыть, !вернуть; "
+               "на своё: !удалить.")
 GROUP_MARK = "👥 "
 HISTORY_NOTE = "Показаны последние {history} сообщ. этого чата, более ранние — в MAX."
 SEED_DAYS = 14
@@ -1261,6 +1275,8 @@ class Bridge:
         if not self._on():
             return {"ok": False, "status": "bridge_not_ready",
                     "hint": "The sidecar has no bridge settings yet; the plugin hands them over."}
+        if args["command"] == "delete":
+            return self._take_delete(args)
         tg_chat_id, tg_message_id, hide = args["tg_chat_id"], args["tg_message_id"], args["command"] == "hide"
         thread = args.get("thread_id")
         target = self.links.sender_of(tg_chat_id, args["reply_to"])
@@ -1279,6 +1295,72 @@ class Bridge:
         self._replies.append({"say": text, "sender": sender, "reply_to": tg_message_id, "thread_id": thread})
         self._kick_replies()
         return {"ok": True, "status": "done"}
+
+    def _take_delete(self, args):
+        """`!удалить` (0.8.0) on the person's own message of the topic: what can be told from the journal is
+        answered here; MAX is asked afterwards (`_delete`), outside the hook's 2 s."""
+        tg_chat_id, tg_message_id, thread = args["tg_chat_id"], args["tg_message_id"], args.get("thread_id")
+        if not self.links.take_command(tg_chat_id, tg_message_id):
+            return {"ok": True, "status": "duplicate"}
+        key = f"tg:{tg_chat_id}:{args['reply_to']}"
+        rec = self._journal.last(key) if self._journal is not None else None
+        if rec is None or rec.get("source") != "bridge" or (thread is not None and rec.get("thread_id") != thread):
+            return self._answer(tg_message_id, "not_own_message", thread)
+        if rec["state"] == "deleted":
+            return self._answer(tg_message_id, "already_deleted", thread)
+        if rec["state"] == "deleting":
+            return self._answer(tg_message_id, "delete_busy", thread)
+        if rec["state"] not in DELETABLE or not _int(rec.get("max_message_id")):
+            return self._answer(tg_message_id, "not_sent", thread)
+        self._replies.append({"delete": key, "reply_to": tg_message_id, "thread_id": thread})
+        self._kick_replies()
+        return {"ok": True, "status": "accepted"}
+
+    async def _delete(self, job):
+        """Read the message back (hers, not too old, still there), delete it for everyone, read it back again:
+        only a message gone from MAX is called deleted."""
+        key = job["delete"]
+        rec = self._journal.last(key)
+        ids = {k: rec[k] for k in ("source", "chat_id", "max_message_id", "tg_chat_id", "tg_message_id",
+                                   "thread_id") if k in rec}
+        chat_id, message_id = rec["chat_id"], rec["max_message_id"]
+
+        def answer(status):
+            self._replies.append({"say": SAID[status], "sender": None, "reply_to": job["reply_to"],
+                                  "thread_id": job["thread_id"]})
+
+        async def gone():
+            back = await asyncio.wait_for(self._conn.adapter.get_message(chat_id, message_id), timeout=SEND_TIMEOUT)
+            return back, back is None or _code(back.get("status")) == "REMOVED"
+
+        if self._conn.adapter is None:
+            return answer("delete_not_done")
+        try:
+            back, already = await gone()
+        except Exception as exc:
+            logger.warning("bridge: a message to delete was not read (%s)", _why(exc))
+            return answer("delete_not_done")
+        if already:
+            self._journal.record(key, "deleted", reason="already", **ids)
+            return answer("already_deleted")
+        if back.get("sender") != self._conn.status()["account_id"]:
+            return answer("not_own_message")
+        if not _int(back.get("time")) or self._clock() * 1000 - back["time"] > DELETE_WINDOW_MS:
+            return answer("too_old")
+        self._journal.record(key, "deleting", **ids)
+        try:
+            await asyncio.wait_for(self._conn.adapter.delete_message(chat_id, message_id), timeout=SEND_TIMEOUT)
+        except Exception as exc:  # an error answer or a lost answer: reading back tells
+            logger.warning("bridge: deleting a message: %s", _why(exc))
+        try:
+            _, deleted = await gone() if self._conn.adapter is not None else (None, False)
+        except Exception as exc:
+            logger.warning("bridge: a deleted message was not read back (%s)", _why(exc))
+            deleted = False
+        state = "deleted" if deleted else "delete_unverified"
+        self._journal.record(key, state, **ids)
+        logger.info("bridge: a message of the topic was deleted in MAX (%s)", state)
+        answer(state)
 
     def _answer(self, reply_to, status, thread=None):
         self._replies.append({"say": SAID[status], "sender": None, "reply_to": reply_to, "thread_id": thread})
@@ -1321,6 +1403,8 @@ class Bridge:
             try:
                 if "say" in job:
                     await self._say(job)
+                elif "delete" in job:
+                    await self._delete(job)
                 else:
                     await self._report(job.get("report") or await self._send_reply(job))
             except Exception as exc:  # the journal has the outcome; only the answer in the topic is lost

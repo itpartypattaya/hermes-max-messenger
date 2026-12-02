@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.0 (2026-12-03) — `!удалить` in a topic and forwarding by button
+- `!удалить` (direct-chat layout) as a reply in a topic to one's own message that went from that topic
+  to MAX deletes it there for everyone. The MAX message comes from the journal of sends (only a reply
+  of this topic that went: `sent_verified` / `sent_unverified`); it is read back first (the account's
+  own, still there, at most 48 hours old), deleted (`delete_message`, `for_me=False`), and read back
+  again: "deleted" only when MAX no longer has it (`status: REMOVED` or no message), else
+  `delete_unverified`, and another `!удалить` may try again. The journal records `deleting` before MAX
+  is asked; a restart turns it into `delete_unverified`. The same command delivered twice deletes
+  once (`commands` in `bridge.db`). Only `allowed_user_ids`. Not in the group layout. The intro of a
+  new topic and the hint name the command.
+- New tool `max_forward_draft {chat_id, from_chat_id, message_id}`: a draft of forwarding one message
+  to one chat; the preview says where from, by whom and when, the start of the text, the attachments,
+  and where to; `max_send_confirm` (now "any MAX draft") asks for the yes, and the card says
+  "переслать". One forward per draft (`forward_message`), checked by reading back: the account's
+  message in the target chat with a FORWARD link to the very source chat and message, else
+  `sent_unverified`; `unknown` is never repeated. The same gate and `send_enabled` as sending; a new
+  draft of the session (a text or a forward) replaces the pending one.
+- Not checked live yet: deleting for everyone and its time limit in MAX, the shape of a forwarded copy
+  read back (`link.chat_id`), both on a real install.
+
 0.5.2 is the first tagged release (`v0.5.2`, on `main`). Earlier versions were never tagged; they are
 in the history of `main` (developed on the `sidecar-v1` branch, merged by PR #7).
 
