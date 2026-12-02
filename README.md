@@ -19,7 +19,7 @@ The plugin connects to MAX through [PyMax](https://pypi.org/project/maxapi-pytho
 unofficial third-party client library, and keeps that connection in a separate process (the
 sidecar), so neither PyMax nor its dependencies ever load into Hermes.
 
-**Status: 0.9.0, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
+**Status: 0.9.1, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
 checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
@@ -473,8 +473,9 @@ What is not protected:
 ## Not in this version
 - Agent tools: sending files, downloading videos and voice messages, deleting by the agent, search,
   video stories, removing a story; sending from CLI, TUI or Desktop. `!удалить` in the group layout.
-- Bridge: mirroring edits and deletions; albums and videos from MAX as real attachments (they come
-  as marks); sending stickers, round videos, GIFs, contacts, locations, polls or albums to MAX.
+- Bridge: mirroring edits and deletions (0.9.1 only notes in the sidecar log that MAX sent them);
+  albums and videos from MAX as real attachments (they come as marks); sending stickers, round videos,
+  GIFs, contacts, locations, polls or albums to MAX.
 - Several MAX accounts per profile; Windows.
 
 ## Development

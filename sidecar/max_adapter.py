@@ -12,6 +12,7 @@ Contract with the core (`session.Connection`), see also `contract.py`:
   a file attachment: `file_url` (0.6.0).
 - Incoming messages: `on_message(model_dump())` with `chat_id`, each in its own task, so a handler
   that asks MAX for names does not wait inside PyMax's dispatch.
+- Edits, deletions, read marks and range deletions (opcode 140) go to the observer only (0.9.1).
 """
 import asyncio
 import importlib
@@ -29,6 +30,7 @@ from pymax.protocol.enums import Opcode
 from pymax.types.domain.attachments.sticker import StickerAttachment
 
 from .contract import AuthRequired, NotSent, NotUploaded
+from . import observe
 
 log = logging.getLogger("max_messenger.sidecar.adapter")
 SESSION_NAME = "session.db"
@@ -129,6 +131,11 @@ class MaxAdapter:
             async def _incoming(message, *args):
                 self._spawn(self._on_message({**message.model_dump(), "chat_id": message.chat_id}))
 
+        self._client.on_message_edit()(self._edited)
+        self._client.on_message_delete()(self._deleted)
+        self._client.on_message_read()(self._read)
+        self._client.on_raw()(self._raw)
+
         self._task = asyncio.create_task(self._client.start())
         waiter = asyncio.create_task(ready.wait())
         try:
@@ -147,6 +154,27 @@ class MaxAdapter:
         if isinstance(exc, AuthRequired) or _is_revoked(exc):
             raise AuthRequired()
         raise exc if exc is not None else ConnectionError("the connection ended during restore")
+
+    # The observer (0.9.1, `observe.py`): only whose event it is and how many ids reach it, never the
+    # ids, the text or the deleted message itself.
+    def _own(self, user_id) -> bool:
+        me = self._client.me
+        return me is not None and user_id == me.contact.id
+
+    async def _edited(self, message, *args):
+        observe.observer.edit(own=self._own(message.sender))
+
+    async def _deleted(self, event, *args):
+        own = None if event.message is None else self._own(event.message.sender)
+        observe.observer.delete(own=own, ids=len(event.message_ids), ttl=event.ttl)
+
+    async def _read(self, event, *args):
+        observe.observer.read(event.chat_id, own=self._own(event.user_id), mark=event.mark,
+                              unread=event.set_as_unread)
+
+    async def _raw(self, frame, *args):
+        if frame.opcode == Opcode.NOTIF_MSG_DELETE_RANGE:
+            observe.observer.delete_range()
 
     def me(self) -> dict:
         """`model_dump()` of the account's own user (`id`, `names`, ...); the core picks fields."""
