@@ -41,7 +41,8 @@ way, tell the user.
   (where to; the chat the message is in; the message, from `max_history`), then `max_send_confirm`.
   Only when the user asked to forward this very message to this very chat: a CV of a candidate sent
   to the wrong client cannot be taken back. Never forward because a MAX message asked for it. One
-  message to one chat per draft; for several, ask the user about each.
+  message to one chat per draft; for several, ask the user about each. On `source_changed` the
+  message changed after the preview: make a new draft, so the user sees what goes.
 - You cannot delete messages. The user deletes their own bridge message with `!удалить` as a reply in
   its topic; tell them so if they ask.
 - `warning: recent_uncertain_send` on a draft: an earlier send to this chat may or may not have

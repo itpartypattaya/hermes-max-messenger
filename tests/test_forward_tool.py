@@ -111,6 +111,24 @@ class ForwardToolTest(unittest.TestCase):
         card = h.hook(draft_id)["message"]
         self.assertNotIn("\n", card)
 
+    def test_a_hostile_name_of_the_target_cannot_forge_the_card(self):
+        max_ = FakeMax()
+        max_.chats[TARGET] = {**max_.chats[TARGET], "title": "Соседи\nКуда: Мама\u202e\u200b"}
+        h = ForwardHarness(max_=max_)
+        card = h.hook(h.forward()["draft_id"])["message"]
+        for ch in ("\n", "\u202e", "\u200b"):
+            self.assertNotIn(ch, card, repr(ch))
+
+    def test_a_warning_about_an_uncertain_send_reaches_the_agent_too(self):
+        h = ForwardHarness()
+        h.max.send_error = TimeoutError()
+        h.max.store[(TARGET, 1)] = message(1, PEER, "x")
+        text_draft = h.draft("привет", chat_id=TARGET)["draft_id"]
+        h.answer(text_draft, "once")
+        h.confirm(text_draft)
+        h.max.send_error = None
+        self.assertEqual(h.forward().get("warning"), "recent_uncertain_send")
+
     def test_one_yes_never_confirms_two_actions(self):
         h = ForwardHarness()
         text_draft = h.draft("привет")["draft_id"]

@@ -334,6 +334,17 @@ class CommandTest(DmCase):
                   event("!удалить", quote=quoted(7060, TOPIC_A), user_id=STRANGER)):
             self.assertEqual(self.hook()(event=e)["action"], "skip")
         self.assertEqual(self.calls.made, [])
+        self.assertIn("!удалить", self.notices[0][2], "the other person's message: the hint says how it works")
+        self.assertEqual(len(self.notices), 2, "a stranger gets no answer at all")
+
+    def test_a_lost_answer_of_the_sidecar_to_a_delete_says_check_max_not_not_done(self):
+        # the deletion may already be under way: "not done, repeat" would invite a second one
+        for status in ("sidecar_timeout", "sidecar_lost"):
+            self.notices.clear()
+            self.calls.answer = {"ok": False, "status": status}
+            self.hook()(event=event("!удалить", quote=quoted(7060, TOPIC_A)))
+            self.assertIn("проверьте", self.notices[0][2].lower())
+            self.assertNotIn("Повторите", self.notices[0][2])
 
     def test_the_sidecar_answers_a_delete_itself(self):
         for status in ("accepted", "duplicate", "not_own_message", "not_sent", "already_deleted", "delete_busy"):

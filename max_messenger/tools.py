@@ -121,6 +121,13 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
                                "hint": "The preview did not reach the chat, so there is nothing to confirm."})
         return None
 
+    def ready(draft_id, prepared):
+        out = {"status": "draft_ready", "draft_id": draft_id,
+               "next": "Call max_send_confirm with this draft_id; a human confirms it there."}
+        if prepared.get("warning"):
+            out["warning"] = prepared["warning"]
+        return json.dumps(out)
+
     def send_draft(args: dict, **kwargs) -> str:
         current, refusal = refused("max_send_draft")
         if refusal:
@@ -151,8 +158,7 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         if failed:
             return failed
         drafts.create(session_key, draft_id, chat_id, prepared["chat"].get("title"), len(text))
-        return json.dumps({"status": "draft_ready", "draft_id": draft_id,
-                           "next": "Call max_send_confirm with this draft_id; a human confirms it there."})
+        return ready(draft_id, prepared)
 
     def forward_draft(args: dict, **kwargs) -> str:
         current, refusal = refused("max_forward_draft")
@@ -179,8 +185,7 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         if failed:
             return failed
         drafts.create(session_key, draft_id, chat_id, prepared["chat"].get("title"), 0, kind="forward")
-        return json.dumps({"status": "draft_ready", "draft_id": draft_id,
-                           "next": "Call max_send_confirm with this draft_id; a human confirms it there."})
+        return ready(draft_id, prepared)
 
     def send_confirm(args: dict, **kwargs) -> str:
         current, refusal = refused("max_send_confirm")
