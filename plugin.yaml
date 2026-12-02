@@ -1,5 +1,5 @@
 name: max-messenger
-version: 0.8.0
+version: 0.9.0
 manifest_version: 2
 api_version: 1
 label: "MAX Messenger (unofficial, personal account)"
@@ -24,6 +24,7 @@ provides_tools:
   - max_download
   - max_send_draft
   - max_forward_draft
+  - max_story_draft
   - max_send_confirm
   - max_status
 provides_hooks:
@@ -39,6 +40,10 @@ config_schema:
     type: bool
     default: false
     description: "Allow agent-initiated sends (draft, then human confirmation). Off until you have checked sending on your install."
+  stories_enabled:
+    type: bool
+    default: false
+    description: "Allow stories of the account by the agent (max_story_draft: the picture shown first, then human confirmation), on top of send_enabled. Stories are public to the account's contacts for 48 hours. Needs ffmpeg on the machine."
   gateway_actor_ids:
     type: list
     default: []

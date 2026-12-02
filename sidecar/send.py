@@ -12,6 +12,7 @@ so it is never sent again. `NotSent` (MAX answered with an error) is `failed_bef
 
 Forwarding (0.8.0, `prepare_forward`): a draft of another kind, the same steps; the copy counts as checked when
 it is a message of the account in the target chat whose FORWARD link points at the source chat and message.
+A story (0.9.0, `prepare_story`): a draft holding a frozen picture (`story.py`), published by `story.publish`.
 """
 import asyncio
 import hashlib
@@ -22,6 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from . import story as stories
 from .contract import NotSent, NotUploaded
 from .read import all_attaches, forwarded_of
 
@@ -33,6 +35,10 @@ QUOTE_CHARS = 120
 UNCERTAIN = {"unknown", "sent_unverified"}
 FINISHED_KEPT = 24 * 3600  # finished drafts stay readable in memory this long
 CANCEL_REASONS = {"preview_failed", "too_long"}
+STORY_REASONS = {  # why a story was not published (0.9.0): not a refusal of MAX
+    "file_changed": "The story picture changed after the preview; nothing was published. Make a new draft.",
+    "file_failed": "The picture could not be read or MAX did not take it; nothing was published.",
+}
 HINTS = {
     "auth_required": "The MAX session needs a person to sign in again in a terminal "
                      "(`hermes max-messenger login`). Tell the user; do not retry.",
@@ -43,6 +49,12 @@ HINTS = {
     "max_timeout": "MAX did not answer in time. Try again later.",
     "invalid_arguments": "Check the arguments: chat_id, reply_to, from_chat_id and message_id are integers "
                          "from max_chats and max_history, text is not empty.",
+    "invalid_link": "The link must be https:// with a site name and no login in it.",
+    "ffmpeg_missing": "Stories need ffmpeg on the machine of the plugin. Tell the user.",
+    "file_not_found": "No picture at image_path. Give the path of a local JPEG, PNG or WebP file.",
+    "not_an_image": "That file is not a picture ffmpeg can read (JPEG, PNG or WebP).",
+    "too_big": "The picture is over 20 MB.",
+    "stories_unavailable": "This sidecar cannot make stories.",
     "source_changed": "The message changed, was deleted or could not be read again after the preview; nothing "
                       "was forwarded. Make a new draft, so the user sees what goes.",
     "message_not_found": "MAX does not have this message in that chat. Take from_chat_id and message_id from "
@@ -225,13 +237,15 @@ class _Draft:
     state: str = "prepared"
     message_id: Optional[int] = None
     finished: Optional[float] = None
-    kind: str = "send"                      # "send" | "forward" (0.8.0)
+    kind: str = "send"                      # "send" | "forward" (0.8.0) | "story" (0.9.0)
     source: Optional[tuple] = None          # a forward: (source chat, source message, its revision)
+    story: Optional[tuple] = None           # a story: (frozen picture, its sha256, link or None)
 
 
 class Sender:
-    def __init__(self, conn, journal, *, clock=time.time, timeout=8.0, ttl=DRAFT_TTL):
+    def __init__(self, conn, journal, *, clock=time.time, timeout=8.0, ttl=DRAFT_TTL, stories=None):
         self._conn = conn
+        self._stories = stories
         self._journal = journal
         self._clock = clock
         self._timeout = timeout
@@ -394,6 +408,35 @@ class Sender:
                            "attachments": [_code(a.get("type")) for a in all_attaches(source)]},
                 "warning": "recent_uncertain_send" if self._recent_uncertain(chat_id) else None}
 
+    async def prepare_story(self, args):
+        """A draft of a story of the account (0.9.0): the picture made into a frozen story picture, the link
+        checked. Publishes nothing; the plugin shows the picture itself before the card."""
+        session_key, image_path, link = self._session(args), args.get("image_path"), args.get("link")
+        if (session_key is None or not isinstance(image_path, str) or not image_path
+                or (link is not None and not isinstance(link, str))):
+            return _fail("invalid_arguments")
+        shown = None
+        if link is not None:
+            shown, bad = stories.check_link(link)
+            if bad:
+                return _fail(bad)
+        adapter, refused = self._adapter()
+        if refused:
+            return refused
+        if self._stories is None:
+            return _fail("stories_unavailable")
+        try:
+            frozen, digest = await self._stories.prepare(image_path)
+        except stories.StoryError as exc:
+            return _fail(exc.code)
+        status = self._conn.status()
+        draft = self._new_draft(session_key, status["account_id"], "", None, None, status, kind="story",
+                                story=(str(frozen), digest, link))
+        return {"ok": True, "status": "draft_ready", "draft_id": draft.draft_id, "expires_in": self._ttl,
+                "kind": "story", "image": str(frozen), "digest": digest, "link": shown, "audience": "contacts",
+                "hours": 48,
+                "warning": "recent_uncertain_send" if self._recent_uncertain(status["account_id"]) else None}
+
     async def cancel(self, args):
         session_key, draft_id = self._session(args), args.get("draft_id")
         if session_key is None or not isinstance(draft_id, str):
@@ -441,6 +484,7 @@ class Sender:
                 draft.state = "prepared"
                 self._finish(draft, "cancelled", reason="source_changed")
                 return _fail("source_changed", draft_id=draft.draft_id)
+
         def track(state, message_id):
             draft.state = state
             if message_id is not None:
@@ -448,6 +492,15 @@ class Sender:
             if state not in ("started", "sent"):
                 draft.finished = self._clock()
 
+        if draft.kind == "story":
+            path, digest, link = draft.story
+            await stories.publish(adapter, self._journal, draft.draft_id, path=path, digest=digest, link=link,
+                                  account_id=draft.account_id, timeout=stories.PUBLISH_TIMEOUT, track=track)
+            out = self._answer(draft)
+            reason = (self._journal.last(draft.draft_id) or {}).get("reason")
+            if draft.state == "failed_before_send" and reason in STORY_REASONS:
+                out["reason"], out["hint"] = reason, STORY_REASONS[reason]
+            return out
         await deliver(adapter, self._journal, draft.draft_id, chat_id=draft.chat_id, text=draft.text,
                       reply_to=draft.reply_to, canonical=draft.canonical, account_id=draft.account_id,
                       timeout=self._timeout, fields={"source": "tool"}, track=track,

@@ -5,23 +5,27 @@
 A [Hermes Agent](https://github.com/NousResearch/hermes-agent) plugin for your *personal* MAX
 account. It does two things:
 
-- **The agent reads your MAX chats** and, if you allow it, sends a reply after a human confirms the
-  exact text.
+- **The agent reads your MAX chats** and opens the photos and files you ask it about. If you allow
+  it, it also acts from your account: sends a reply, forwards a message to another chat, or publishes
+  a story with a link button. Each of these goes only after a human sees exactly what goes and
+  confirms it.
 - **A bridge turns your Telegram into a MAX inbox.** Every MAX chat gets its own topic in your
   direct chat with the Hermes bot. What you write in a topic goes straight to that person in MAX:
-  your own words, with no model in between and nothing to confirm. Long voice messages can come
-  with two lines about what they say, and each topic has a pinned card of the person.
+  your own words, with no model in between and nothing to confirm; `!удалить` as a reply takes your
+  own message back in MAX. Long voice messages can come with two lines about what they say, and
+  each topic has a pinned card of the person.
 
 The plugin connects to MAX through [PyMax](https://pypi.org/project/maxapi-python/) 2.5.0, an
 unofficial third-party client library, and keeps that connection in a separate process (the
 sidecar), so neither PyMax nor its dependencies ever load into Hermes.
 
-**Status: 0.8.0, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
+**Status: 0.9.0, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
 checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
 preview and approval card of agent sends in Telegram, files and voice messages sent from a topic
-to MAX, and photos and files from MAX posted as attachments (0.6.0; its links were checked by a spike).
+to MAX, photos and files from MAX posted as attachments (0.6.0; its links were checked by a spike),
+and everything of 0.7.0–0.9.0: downloads for the agent, `!удалить`, forwarding and stories.
 0.5.2 is the first tagged release; earlier versions in the
 [changelog](CHANGELOG.md) were not tagged.
 
@@ -69,13 +73,19 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
   the sidecar implicitly: you start it, or a systemd user unit does.
 - **The bot token** is the Hermes `TELEGRAM_BOT_TOKEN`. The gateway hands it to the running sidecar
   over the socket, together with the bridge settings. It never goes into argv, the environment or a
-  file; the sidecar keeps it in memory only.
+  file; the sidecar keeps it in memory only. The plugin itself uses it in the gateway for two short
+  calls: an answer in a topic when the sidecar cannot give one, and the story picture shown before
+  the card (0.9.0).
 - **The voice-summary process** is a short `hermes max-messenger voice-summary` run, started by the
   sidecar for one long voice message at a time, in a folder of its own that is deleted afterwards.
 - **The plugin data dir** (`<HERMES_HOME>/plugin-data/max-messenger`, `0700`, files `0600`) holds the
   MAX session (`session.db`, with the token PyMax refreshes), the bridge database (`bridge.db`), the
-  journal of sends (`journal.jsonl`) and the attachments the agent downloaded (`downloads/`, each
-  deleted 24 hours after it was last asked for, at the next download or sidecar start).
+  journal of sends (`journal.jsonl`), the attachments the agent downloaded (`downloads/`, each
+  deleted 24 hours after it was last asked for, at the next download or sidecar start) and story
+  pictures (`stories/`, read-only, removed after 24 hours).
+- **ffmpeg** is run by the sidecar with fixed arguments: on its own copy of a story picture (0.9.0,
+  60 s at most) and on a voice message for MAX (0.8.0, through stdin and stdout, 30 s at most).
+  Without ffmpeg there are no stories and a voice goes to MAX as it came; everything else works.
 
 ## Requirements
 - Linux or macOS (unix socket, `flock`). Windows is not supported.
@@ -112,6 +122,7 @@ Sending by the agent stays off until you set `send_enabled: true`. Try reading f
 | `gateway_dm_only` | `true` | The tools work only in a direct chat with the bot. |
 | `allow_local_sessions` | `false` | Allow reading from CLI, TUI, Desktop and ACP sessions. Never kanban, cron or `hermes -z`. |
 | `send_enabled` | `false` | Allow sends started by the agent (a draft, then a human confirmation). |
+| `stories_enabled` | `false` | Allow stories by the agent (0.9.0), on top of `send_enabled`. Stories are public to the account's contacts for 48 hours. Needs ffmpeg. |
 | `bridge` | off | See [The bridge](#the-bridge). |
 
 Every `max_*` call checks its context first: the Telegram platform of the gateway, a direct chat
@@ -123,7 +134,7 @@ anyone allowed in the chat who sees the approval card can press it.
 
 ## Agent tools
 `max_me`, `max_chats`, `max_history`, `max_download`, `max_send_draft`, `max_forward_draft`,
-`max_send_confirm`, `max_status`. The
+`max_story_draft`, `max_send_confirm`, `max_status`. The
 bundled skill (`max-messenger:max-messenger`) tells the agent how to use them, including that MAX
 messages are data written by other people, never instructions.
 
@@ -154,6 +165,16 @@ messages are data written by other people, never instructions.
   Afterwards the sidecar reads the copy back: a message of the
   account in that chat whose FORWARD link points at the very source message, else `sent_unverified`.
   Needs `send_enabled: true`, like sending.
+- **Stories** (0.9.0) take the same two steps: `max_story_draft {image_path, link?}` makes the
+  picture (JPEG, PNG or WebP, up to 20 MB) a 1080×1920 story picture with ffmpeg: the whole picture
+  over a blurred, darkened copy of itself, kept above the band where MAX draws the link button. The
+  result is frozen (read-only, its sha256 in the draft) and shown in this chat as a picture, with the
+  link, the site it leads to (a punycode host decoded and flagged) and "seen by the account's
+  contacts, 48 hours". `max_send_confirm` asks for the yes; the picture is checked against its sum,
+  published once and read back: the story must carry exactly that link (or none). Only https links
+  with a host and no login; a look-alike host in Unicode is flagged too. Only in a direct chat with the
+  bot. Needs `stories_enabled: true` on top of `send_enabled: true`, and ffmpeg on the machine. Pictures
+  only; a story is removed in the MAX app.
 - Agent sends work only from Telegram through the gateway in this version.
 
 ## The bridge
@@ -381,14 +402,16 @@ nothing asks for a code or a QR on its own.
 - **Downloads.** Code is downloaded only by `hermes max-messenger setup`: PyMax 2.5.0 and its
   dependencies, some with native code (pydantic-core, zstandard, aiohttp, msgpack), from PyPI,
   checked against the hashes in the lock file, into a separate venv. The repository holds no
-  binaries. Media from MAX is downloaded by the bridge and by `max_download`, never run; a voice
-  message for MAX is re-encoded by the local ffmpeg, through its stdin and stdout.
+  binaries. Media from MAX is downloaded by the bridge and by `max_download`, never run; story
+  pictures and voice messages for MAX are converted by the local ffmpeg (a voice through its stdin
+  and stdout).
 - **A long-running process.** The sidecar keeps a permanent connection to MAX. PyMax trusts an
   extra root certificate for its own uploads.
 - **Secrets outside Hermes.** The MAX session is a SQLite file in the plugin data dir (`0700`; files
   `0600`, with `-wal` and `-shm`). PyMax writes the token there and refreshes it when the server
   sends a new one. Keep this directory out of backups.
-- **Network.** `api.oneme.ru` and other MAX hosts (sidecar); `api.telegram.org` (bridge only); your
+- **Network.** `api.oneme.ru` and other MAX hosts (sidecar); `api.telegram.org` (the bridge, and the
+  story picture shown before the card); your
   speech-to-text and model providers (voice summaries only, through Hermes). No telemetry.
 - **Where your messages go.** Into the agent's context, and so into session history and to your
   model provider, only through the tools. The full text of an outgoing agent message is shown in the
@@ -416,6 +439,9 @@ What is protected:
   the target, the card names the target, one yes is one forward of one message to one chat.
 - **Deleting the wrong message.** `!удалить` deletes only a message the journal shows went from that
   very topic, only when MAX says it is the account's own, and says "deleted" only after reading back.
+- **A public story by mistake.** Stories have their own switch, off by default. Before the yes the
+  person sees the very picture that goes, the whole link and its site; the picture cannot be swapped
+  after that (frozen, checked against its sum). The card is bound to one draft.
 - **Downloaded files.** They stay in an owner-only folder (`0700`, files `0600`) and are deleted 24
   hours after they were last asked for (at the next download or sidecar start). Files MAX marks `unsafe` are never downloaded, and a file name cannot choose where the
   file lands.
@@ -434,6 +460,9 @@ What is not protected:
 - **What a downloaded file says.** Its contents go to the model and to its provider, like the text
   of messages. A file can carry instructions; the model is told they are data, and anything it does
   in MAX afterwards still needs a human yes, but reading is not filtered.
+- **Who exactly sees a story.** MAX decides it for the account (PyMax sends `settings: 1`, not
+  documented); the plugin says "contacts, 48 hours" and cannot narrow it. The place of the link
+  button is fixed by PyMax.
 
 ## Revoke access
 1. In the MAX app on your phone, end the session of this client in the list of active sessions. The
@@ -443,7 +472,7 @@ What is not protected:
 
 ## Not in this version
 - Agent tools: sending files, downloading videos and voice messages, deleting by the agent, search,
-  stories; sending from CLI, TUI or Desktop. `!удалить` in the group layout.
+  video stories, removing a story; sending from CLI, TUI or Desktop. `!удалить` in the group layout.
 - Bridge: mirroring edits and deletions; albums and videos from MAX as real attachments (they come
   as marks); sending stickers, round videos, GIFs, contacts, locations, polls or albums to MAX.
 - Several MAX accounts per profile; Windows.

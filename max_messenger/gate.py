@@ -15,6 +15,8 @@ _NAMES = {
     "chat_type": "HERMES_SESSION_CHAT_TYPE",
     "actor_id": "HERMES_SESSION_ACTOR_ID",
     "session_key": "HERMES_SESSION_KEY",
+    "chat_id": "HERMES_SESSION_CHAT_ID",      # where a story preview picture goes (0.9.0)
+    "thread_id": "HERMES_SESSION_THREAD_ID",
     "cron": "HERMES_CRON_SESSION",
 }
 # Creation labels of interactive local clients (`gui` is Desktop), as `gateway.session_policy.SURFACES`.

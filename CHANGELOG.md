@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.9.0 (2026-12-03) — stories by button
+- New tool `max_story_draft {image_path, link?}`: a story of the account, in the two steps of a send.
+  The picture (JPEG, PNG or WebP, at most 20 MB, read with a bounded read) is copied into
+  `stories/` of the data dir and made a 1080×1920 story picture by ffmpeg: the whole picture over a
+  blurred, darkened copy, kept above 1640 px (PyMax 2.5.0 draws the link button at 1675–1781 px). The
+  result is read-only and its sha256 is in the draft.
+- The preview is the picture itself: the plugin sends it with `sendPhoto` of the Bot API to the chat
+  and topic of the turn, with the whole link, its site (a punycode host decoded and flagged) and
+  "seen by the account's contacts, 48 hours"; a picture that did not arrive cancels the draft. The
+  card says "опубликовать сторис" and the site.
+- `max_send_confirm` publishes it once (`send_story`), after checking the file against its sum (a
+  picture changed after the preview is not published), and reads it back (`get_stories_by_id`): the
+  story must carry exactly that link, else `sent_unverified`; `unknown` is never repeated.
+- Links: https only, with a host, without a login, at most 500 characters. A new setting
+  `stories_enabled` (off) on top of `send_enabled`; turning either off stops a pending story at the
+  card. No ffmpeg: `ffmpeg_missing`. The tool waits up to 70 s for the picture and 35 s for the
+  publish.
+- After the Fable 5.2 review: a look-alike host typed in Unicode (`аpple.com`) is flagged like its
+  `xn--` form; control, bidi, zero-width and space characters anywhere in the link, and a host of other
+  than letters, digits, dots and dashes (`evil.com\hh.ru`) are refused; stories are drafted only in a
+  direct chat (the picture is shown before any yes); the preview checks the picture against the frozen
+  sum before showing it; a caption over Telegram's 1024 is `too_long` and shows nothing; after a publish
+  of unknown outcome the next story warns; a changed picture is said as such, not as a refusal of MAX;
+  the card keeps the end of a long site name; a layer without a link does not spoil the check;
+  `stories/` is cleaned at sidecar start. Showing the picture waits up to 20 s more.
+- Not in this version: video stories, removing a story by button.
+- Not checked live yet: publishing on a real account (a public action: it needs the owner's yes), the
+  shape of a story read back, who exactly sees it (`settings: 1`).
+
 ## 0.8.0 (2026-12-03) — `!удалить` in a topic and forwarding by button
 - `!удалить` (direct-chat layout) as a reply in a topic to one's own message that went from that topic
   to MAX deletes it there for everyone. The MAX message comes from the journal of sends (only a reply

@@ -16,11 +16,16 @@ from pathlib import Path
 from typing import Callable
 
 from ..sidecar import download
-from . import client, gate, preview
+from ..sidecar import story as stories
+from . import client, gate, notice, preview
+from .bridge import hermes_secret
 from .drafts import Drafts
 
 CALL_TIMEOUT = 10.0  # the sidecar gives MAX 8 s per operation
 DOWNLOAD_TIMEOUT = download.WORST + 5  # a download the sidecar finishes in its own limits is never "lost"
+STORY_PREPARE_TIMEOUT = stories.PREPARE_WORST + 5  # ffmpeg makes the story picture (0.9.0)
+STORY_SEND_TIMEOUT = stories.PUBLISH_TIMEOUT + 5   # the upload of the picture and the story
+TIMEOUTS = {"download": DOWNLOAD_TIMEOUT, "prepare_story": STORY_PREPARE_TIMEOUT}
 # tool → (sidecar operation, the arguments it may pass on)
 READ_TOOLS = {
     "max_me": ("me", ()),
@@ -52,10 +57,15 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
                   drafts: Drafts, post_message: Callable[[str], object],
                   facts: Callable[[], dict] = gate.session_facts,
                   log: Callable[..., None] = lambda *a, **k: None,
-                  call: Callable = client.call, sync=None) -> dict:
-    """Handlers keyed by tool name. `get_data_dir` resolves the per-profile data dir on each call."""
+                  call: Callable = client.call, sync=None, post_photo: Callable = None) -> dict:
+    """Handlers keyed by tool name. `get_data_dir` resolves the per-profile data dir on each call.
+    `post_photo(facts, path, caption) -> bool` shows the story picture in the chat of the turn (0.9.0)."""
+    if post_photo is None:
+        def post_photo(current, path, caption, digest=None):
+            return notice.send_photo(hermes_secret(notice.TOKEN_NAME), current.get("chat_id"),
+                                     current.get("thread_id"), path, caption, digest=digest)
 
-    def ask_sidecar(op: str, args: dict) -> dict:
+    def ask_sidecar(op: str, args: dict, timeout=None) -> dict:
         if sync is not None:
             sync.kick()  # the bridge settings, in a thread: the tool does not wait for it
         try:
@@ -67,13 +77,14 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         setup = client.setup_state(data_dir)
         if setup["status"] != "ok":
             return setup
-        resp = call(data_dir, op, args, DOWNLOAD_TIMEOUT if op == "download" else CALL_TIMEOUT)
+        resp = call(data_dir, op, args, timeout if timeout is not None else TIMEOUTS.get(op, CALL_TIMEOUT))
         return {k: v for k, v in resp.items() if k not in ENVELOPE}
 
     def refused(tool: str):
         current = facts()
         reason = gate.refusal(current, get_config,
-                              sending=tool in ("max_send_draft", "max_forward_draft", "max_send_confirm"))
+                              sending=tool in ("max_send_draft", "max_forward_draft", "max_story_draft",
+                                               "max_send_confirm"))
         if reason:
             log("gate_refused", tool=tool, reason=reason, platform=(current or {}).get("platform"),
                 chat_type=(current or {}).get("chat_type"), source=(current or {}).get("source"))
@@ -85,6 +96,12 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
             return None
         return json.dumps({"status": "send_disabled",
                            "hint": "Sending is off (`send_enabled: false` in plugin settings)."})
+
+    def stories_off():
+        if gate.switch(get_config, "stories_enabled"):
+            return None
+        return json.dumps({"status": "stories_disabled",
+                           "hint": "Stories are off (`stories_enabled: false` in plugin settings)."})
 
     def read_tool_for(name):
         op, allowed = READ_TOOLS[name]
@@ -187,6 +204,45 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         drafts.create(session_key, draft_id, chat_id, prepared["chat"].get("title"), 0, kind="forward")
         return ready(draft_id, prepared)
 
+    def story_draft(args: dict, **kwargs) -> str:
+        current, refusal = refused("max_story_draft")
+        if refusal:
+            return refusal
+        off = sending_off() or stories_off()
+        if off:
+            return off
+        if current.get("chat_type") != "dm":  # the picture is shown before any yes: never to a group
+            return json.dumps({"status": "refused", "reason": "stories_dm_only"})
+        args = args if isinstance(args, dict) else {}
+        image_path, link = args.get("image_path"), args.get("link")
+        if not isinstance(image_path, str) or not image_path or (link is not None and not isinstance(link, str)):
+            return json.dumps({"status": "invalid_arguments",
+                               "hint": "Need image_path (a local picture file) and, optionally, link (https://...)."})
+        session_key = current["session_key"]
+        drafts.drop_session(session_key)
+        request = {"session_key": session_key, "image_path": image_path}
+        if link is not None:
+            request["link"] = link
+        prepared = ask_sidecar("prepare_story", request)
+        if prepared.get("status") != "draft_ready":
+            return json.dumps(prepared, ensure_ascii=False)
+        draft_id = prepared["draft_id"]
+        caption = preview.story_caption(prepared)
+        if len(caption) > notice.CAPTION_LIMIT:
+            ask_sidecar("cancel", {"session_key": session_key, "draft_id": draft_id, "reason": "too_long"})
+            return json.dumps({"status": "too_long", "hint": "The link is too long to show with the picture. "
+                                                             "Use a shorter link."})
+        delivered = post_photo(current, prepared["image"], caption, digest=prepared.get("digest")) is True
+        log("preview_posted", draft=draft_id[:6], delivered=delivered, kind="story")
+        if not delivered:
+            ask_sidecar("cancel", {"session_key": session_key, "draft_id": draft_id, "reason": "preview_failed"})
+            return json.dumps({"status": "preview_failed",
+                               "hint": "The story picture did not reach the chat, so there is nothing to confirm."})
+        site = (prepared.get("link") or {}).get("host_shown") or "без ссылки"
+        drafts.create(session_key, draft_id, current.get("actor_id"), site, 0, kind="story")
+        return json.dumps({"status": "draft_ready", "draft_id": draft_id,
+                           "next": "Call max_send_confirm with this draft_id; a human confirms it there."})
+
     def send_confirm(args: dict, **kwargs) -> str:
         current, refusal = refused("max_send_confirm")
         if refusal:
@@ -200,7 +256,12 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         if draft is None:
             return json.dumps({"status": "not_confirmed",
                                "hint": "No human confirmation for this draft. Create a new draft."})
-        result = ask_sidecar("send", {"session_key": current["session_key"], "draft_id": draft_id})
+        if draft.kind == "story":
+            off = stories_off()
+            if off:
+                return off
+        result = ask_sidecar("send", {"session_key": current["session_key"], "draft_id": draft_id},
+                             STORY_SEND_TIMEOUT if draft.kind == "story" else None)
         if result.get("status") in ("sidecar_timeout", "sidecar_lost"):
             result["hint"] = SEND_LOST
         log("send_result", draft=draft_id[:6], status=result.get("status"))
@@ -210,5 +271,6 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
     handlers["max_status"] = status  # the sidecar `status`, or `outcome` of one draft
     handlers["max_send_draft"] = send_draft
     handlers["max_forward_draft"] = forward_draft
+    handlers["max_story_draft"] = story_draft
     handlers["max_send_confirm"] = send_confirm
     return handlers
