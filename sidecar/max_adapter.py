@@ -173,6 +173,24 @@ class MaxAdapter:
             raise NotSent() from None
         return message.model_dump()
 
+    async def send_story(self, data, link=None) -> dict:
+        """Publish a story of the account (0.9.0): a photo for 48 hours, the link as PyMax 2.5.0 places it.
+        Not taking the picture is `NotUploaded`, an error answer `NotSent`; anything else leaves it unknown."""
+        try:
+            found = await self._client.send_story(Photo(bytes(data), name="story.jpg"), link=link)
+        except UploadError:
+            raise NotUploaded() from None
+        except ApiError:
+            raise NotSent() from None
+        return found.model_dump()
+
+    async def story(self, story_id):
+        """`model_dump()` of one story of the account, or None (0.9.0)."""
+        me = self._client.me
+        owner = me.contact.id if me is not None else None
+        found = await self._client.get_stories_by_id(owner, [story_id]) if owner is not None else []
+        return found[0].model_dump() if found else None
+
     async def delete_message(self, chat_id, message_id):
         """Delete one own message for everyone (0.8.0, `!удалить`). PyMax 2.5.0 answers only "taken"
         (`MSG_DELETE`): the caller reads the message back to know the outcome."""

@@ -89,6 +89,8 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
             kwargs=sorted(kwargs))
         if draft is None:
             return {"action": "block", "message": "MAX: this draft is unknown or expired. Create a new one."}
+        if draft.kind == "story" and not gate.switch(get_config, "stories_enabled"):
+            return {"action": "block", "message": "MAX: stories are off in the plugin settings."}
         return {"action": "approve", "message": preview.card(draft.draft_id, draft.title, draft.length, draft.kind),
                 "rule_key": f"max_send:{draft.draft_id}"}
 

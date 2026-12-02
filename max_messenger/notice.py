@@ -7,13 +7,16 @@ raises and never logs the URL (the token is part of it).
 """
 import json
 import logging
+import secrets
 import threading
 import urllib.request
+from pathlib import Path
 
 from ..sidecar.telegram import API, message_payload
 
 TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
 TIMEOUT = 10
+PHOTO_TIMEOUT = 20
 logger = logging.getLogger("max_messenger.notice")
 
 
@@ -22,6 +25,31 @@ def _post(token: str, body: dict):
                                      headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(request, timeout=TIMEOUT):  # noqa: S310 - a fixed https URL
         pass
+
+
+def send_photo(token, chat_id, thread_id, path, caption, *, opener=urllib.request.urlopen) -> bool:
+    """Show a picture with its caption in a chat (and topic) through the Bot API (0.9.0, the story preview):
+    True only when Telegram says ok. Never raises; never logs the URL (the token is part of it)."""
+    try:
+        if not isinstance(token, str) or not token.strip():
+            logger.warning("max-messenger story preview: no bot token")
+            return False
+        data = Path(path).read_bytes()
+        boundary = secrets.token_hex(16)
+        fields = {"chat_id": str(chat_id), "caption": caption}
+        if thread_id not in (None, ""):
+            fields["message_thread_id"] = str(thread_id)
+        body = b"".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n'.encode()
+                        + v.encode("utf-8") + b"\r\n" for k, v in fields.items())
+        body += (f'--{boundary}\r\nContent-Disposition: form-data; name="photo"; filename="story.jpg"\r\n'
+                 f"Content-Type: image/jpeg\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+        request = urllib.request.Request(f"{API}/bot{token.strip()}/sendPhoto", data=body, method="POST",
+                                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        with opener(request, timeout=PHOTO_TIMEOUT) as answer:  # noqa: S310 - a fixed https URL
+            return json.loads(answer.read().decode("utf-8")).get("ok") is True
+    except Exception as exc:
+        logger.warning("max-messenger story preview failed: %s", type(exc).__name__)
+        return False
 
 
 def _thread(fn):

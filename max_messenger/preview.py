@@ -71,11 +71,33 @@ def forward_preview(draft: dict) -> str:
     return "\n".join(lines)
 
 
+def story_caption(draft: dict) -> str:
+    """The caption of the story picture shown before the card (0.9.0): the link whole, the site it leads to
+    (a punycode host decoded and flagged), who sees it and for how long."""
+    lines = [f"MAX · сторис, черновик {short_number(draft['draft_id'])}",
+             "Картинка сторис — эта: ровно она и выйдет."]
+    link = draft.get("link")
+    if link:
+        lines.append(f"Ссылка: {visible(link['url'])}")
+        site = f"Сайт: {visible(link['host_shown'])}"
+        if link.get("punycode"):
+            site += f" ⚠️ адрес записан в punycode ({visible(link['host'])}) — проверьте, что это нужный сайт"
+        lines.append(site)
+    else:
+        lines.append("Без ссылки.")
+    lines.append("Видят: контакты аккаунта в MAX, 48 часов.")
+    lines.append("Опубликуется только после подтверждения на карточке.")
+    return "\n".join(lines)
+
+
 def card(draft_id: str, title, length: int, kind: str = "send") -> str:
     """The summary on the approval card: one line, at most 400 characters."""
     name = visible(title) if title else "без названия"
     if len(name) > CARD_NAME_CHARS:
         name = name[:CARD_NAME_CHARS - 1] + "…"
+    if kind == "story":
+        return (f"MAX: опубликовать сторис (черновик {short_number(draft_id)}) → {name}. Видят контакты, 48 ч. "
+                f"Картинка — сообщением выше.")
     if kind == "forward":
         return (f"MAX: переслать сообщение (черновик {short_number(draft_id)}) → {name}. "
                 f"Откуда и что — сообщением выше.")

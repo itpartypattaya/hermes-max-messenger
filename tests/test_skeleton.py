@@ -26,7 +26,7 @@ cli = sys.modules[f"{plugin.__name__}.max_messenger.cli"]
 Drafts = sys.modules[f"{plugin.__name__}.max_messenger.drafts"].Drafts
 
 ALL_TOOLS = ["max_me", "max_chats", "max_history", "max_download", "max_send_draft", "max_forward_draft",
-             "max_send_confirm", "max_status"]  # 0.8.0: max_forward_draft (a new requirement)
+             "max_story_draft", "max_send_confirm", "max_status"]  # 0.8.0, 0.9.0: new tools (new requirements)
 ARGS = {
     "max_me": {},
     "max_chats": {},
@@ -34,6 +34,7 @@ ARGS = {
     "max_download": {"chat_id": 1, "message_id": 1, "index": 0},
     "max_send_draft": {"chat_id": 1, "text": "hi"},
     "max_forward_draft": {"chat_id": 1, "from_chat_id": 2, "message_id": 3},
+    "max_story_draft": {"image_path": "/tmp/x.png"},
     "max_send_confirm": {"draft_id": "d"},
     "max_status": {},
 }

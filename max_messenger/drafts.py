@@ -24,7 +24,7 @@ class Draft:
     length: int
     created: float
     approved: bool = False
-    kind: str = "send"  # "send" | "forward" (0.8.0): what the card names
+    kind: str = "send"  # "send" | "forward" (0.8.0) | "story" (0.9.0): what the card names
 
 
 class Drafts:

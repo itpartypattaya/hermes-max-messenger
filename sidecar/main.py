@@ -19,7 +19,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import bridge, download, journal, lifecycle, links, log, protocol, read, send, session
+from . import bridge, download, journal, lifecycle, links, log, protocol, read, send, session, story
 
 logger = logging.getLogger("max_messenger.sidecar.main")
 
@@ -93,7 +93,7 @@ def make_dispatcher(data_dir: Path):
         return await status(args)
 
     reader = read.Reader(conn)
-    sender = send.Sender(conn, sends)
+    sender = send.Sender(conn, sends, stories=story.Stories(data_dir / "stories"))
     downloader = download.Downloader(conn, data_dir / "downloads")
     downloader.clean()  # files of other people do not outlive a day because nobody downloads again
 
@@ -107,6 +107,7 @@ def make_dispatcher(data_dir: Path):
     return protocol.Dispatcher({"status": status, "reconnect": reconnect, "me": reader.me,
                                 "chats": reader.chats, "history": reader.history, "download": downloader.download,
                                 "prepare": sender.prepare, "prepare_forward": sender.prepare_forward,
+                                "prepare_story": sender.prepare_story,
                                 "send": sender.send, "cancel": sender.cancel,
                                 "outcome": sender.outcome, "bridge_configure": incoming.configure,
                                 "bridge_configure_dm": incoming.configure_dm, "bridge_say": incoming.say,
