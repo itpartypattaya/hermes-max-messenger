@@ -5,12 +5,15 @@
 A [Hermes Agent](https://github.com/NousResearch/hermes-agent) plugin for your *personal* MAX
 account. It does two things:
 
-- **The agent reads your MAX chats** and, if you allow it, sends a reply after a human confirms the
-  exact text.
+- **The agent reads your MAX chats** and opens the photos and files you ask it about. If you allow
+  it, it also acts from your account: sends a reply, forwards a message to another chat, or publishes
+  a story with a link button. Each of these goes only after a human sees exactly what goes and
+  confirms it.
 - **A bridge turns your Telegram into a MAX inbox.** Every MAX chat gets its own topic in your
   direct chat with the Hermes bot. What you write in a topic goes straight to that person in MAX:
-  your own words, with no model in between and nothing to confirm. Long voice messages can come
-  with two lines about what they say, and each topic has a pinned card of the person.
+  your own words, with no model in between and nothing to confirm; `!удалить` as a reply takes your
+  own message back in MAX. Long voice messages can come with two lines about what they say, and
+  each topic has a pinned card of the person.
 
 The plugin connects to MAX through [PyMax](https://pypi.org/project/maxapi-python/) 2.5.0, an
 unofficial third-party client library, and keeps that connection in a separate process (the
@@ -21,7 +24,8 @@ checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
 preview and approval card of agent sends in Telegram, files and voice messages sent from a topic
-to MAX, and photos and files from MAX posted as attachments (0.6.0; its links were checked by a spike).
+to MAX, photos and files from MAX posted as attachments (0.6.0; its links were checked by a spike),
+and everything of 0.7.0–0.9.0: downloads for the agent, `!удалить`, forwarding and stories.
 0.5.2 is the first tagged release; earlier versions in the
 [changelog](CHANGELOG.md) were not tagged.
 
@@ -69,13 +73,18 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
   the sidecar implicitly: you start it, or a systemd user unit does.
 - **The bot token** is the Hermes `TELEGRAM_BOT_TOKEN`. The gateway hands it to the running sidecar
   over the socket, together with the bridge settings. It never goes into argv, the environment or a
-  file; the sidecar keeps it in memory only.
+  file; the sidecar keeps it in memory only. The plugin itself uses it in the gateway for two short
+  calls: an answer in a topic when the sidecar cannot give one, and the story picture shown before
+  the card (0.9.0).
 - **The voice-summary process** is a short `hermes max-messenger voice-summary` run, started by the
   sidecar for one long voice message at a time, in a folder of its own that is deleted afterwards.
 - **The plugin data dir** (`<HERMES_HOME>/plugin-data/max-messenger`, `0700`, files `0600`) holds the
   MAX session (`session.db`, with the token PyMax refreshes), the bridge database (`bridge.db`), the
-  journal of sends (`journal.jsonl`) and the attachments the agent downloaded (`downloads/`, each
-  deleted 24 hours after it was last asked for, at the next download or sidecar start).
+  journal of sends (`journal.jsonl`), the attachments the agent downloaded (`downloads/`, each
+  deleted 24 hours after it was last asked for, at the next download or sidecar start) and story
+  pictures (`stories/`, read-only, removed after 24 hours).
+- **ffmpeg** (0.9.0, stories only) is run by the sidecar on its own copy of the picture, with a fixed
+  filter and a 60 s limit; without ffmpeg there are no stories, everything else works.
 
 ## Requirements
 - Linux or macOS (unix socket, `flock`). Windows is not supported.
@@ -389,13 +398,15 @@ nothing asks for a code or a QR on its own.
 - **Downloads.** Code is downloaded only by `hermes max-messenger setup`: PyMax 2.5.0 and its
   dependencies, some with native code (pydantic-core, zstandard, aiohttp, msgpack), from PyPI,
   checked against the hashes in the lock file, into a separate venv. The repository holds no
-  binaries. Media from MAX is downloaded by the bridge and by `max_download`, never run.
+  binaries. Media from MAX is downloaded by the bridge and by `max_download`, never run; story
+  pictures are converted by the local ffmpeg.
 - **A long-running process.** The sidecar keeps a permanent connection to MAX. PyMax trusts an
   extra root certificate for its own uploads.
 - **Secrets outside Hermes.** The MAX session is a SQLite file in the plugin data dir (`0700`; files
   `0600`, with `-wal` and `-shm`). PyMax writes the token there and refreshes it when the server
   sends a new one. Keep this directory out of backups.
-- **Network.** `api.oneme.ru` and other MAX hosts (sidecar); `api.telegram.org` (bridge only); your
+- **Network.** `api.oneme.ru` and other MAX hosts (sidecar); `api.telegram.org` (the bridge, and the
+  story picture shown before the card); your
   speech-to-text and model providers (voice summaries only, through Hermes). No telemetry.
 - **Where your messages go.** Into the agent's context, and so into session history and to your
   model provider, only through the tools. The full text of an outgoing agent message is shown in the
