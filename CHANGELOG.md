@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.8.0 (2026-12-03) — `!удалить` in a topic and forwarding by button
+- `!удалить` (direct-chat layout) as a reply in a topic to one's own message that went from that topic
+  to MAX deletes it there for everyone. The MAX message comes from the journal of sends (only a reply
+  of this topic that went: `sent_verified` / `sent_unverified`); it is read back first (the account's
+  own, still there, at most 48 hours old), deleted (`delete_message`, `for_me=False`), and read back
+  again: "deleted" only when MAX no longer has it (`status: REMOVED` or no message), else
+  `delete_unverified`, and another `!удалить` may try again. The journal records `deleting` before MAX
+  is asked; a restart turns it into `delete_unverified`. The same command delivered twice deletes
+  once (`commands` in `bridge.db`). Only `allowed_user_ids`. Not in the group layout. The intro of a
+  new topic and the hint name the command.
+- New tool `max_forward_draft {chat_id, from_chat_id, message_id}`: a draft of forwarding one message
+  to one chat; the preview says where from, by whom and when, the start of the text, the attachments,
+  and where to; `max_send_confirm` (now "any MAX draft") asks for the yes, and the card says
+  "переслать". One forward per draft (`forward_message`), checked by reading back: the account's
+  message in the target chat with a FORWARD link to the very source chat and message, else
+  `sent_unverified`; `unknown` is never repeated. The same gate and `send_enabled` as sending; a new
+  draft of the session (a text or a forward) replaces the pending one.
+- After the Codex and Fable 5.2 reviews: only a send whose read-back matched can be deleted; a
+  deletion is taken on disk at once (a second `!удалить` finds it busy, a restart cannot lose it, and
+  a restart says "check in MAX", not "not sent"); "deleted" only for `status: REMOVED`, an empty
+  answer is "not found" and changes nothing; the bridge is checked again right before the deletion; a
+  message still being sent gets "wait"; a lost answer of the sidecar says "check in MAX" instead of
+  "repeat"; the sidecar itself requires the direct-chat layout and the topic. A forward reads the
+  message again right before going and refuses it if it changed or was deleted after the preview
+  (`source_changed`); a deleted message gives no draft. `max_status` no longer reads the bridge's
+  records. The draft tools pass `warning` to the agent too. README states 0.8.0.
+- A voice message from a topic is re-encoded before PyMax to Ogg Opus, mono, 48 kHz, 32 kbit/s: MAX
+  refused Telegram's voice notes as they are and took exactly this form (PyMax #103, a live report on
+  2.4.1; owner's decision 03.12.2026: re-encode first, then one live test). ffmpeg works through stdin
+  and stdout, nothing on disk, 30 s at most; the length is read from what is sent. Without ffmpeg, or
+  when it fails, the voice goes as it came, as before. Not checked live yet.
+- A fix around PyMax 2.5.0 bug #116 (open upstream): a sticker without `time` (sent from a third-party
+  MAX app) as the last message of any chat broke the whole login, so the sidecar could not connect until
+  someone wrote in that chat. The adapter now makes that field optional when it loads and rebuilds the
+  PyMax models that hold a sticker (owner's decision 03.12.2026); it does nothing once PyMax fixes it.
+- Upgrading: restart the sidecar after updating the plugin (`hermes max-messenger stop` / `start`, or
+  `systemctl --user restart max-messenger`); an older sidecar does not know the new operations.
+- Not checked live yet: deleting for everyone and its time limit in MAX, the shape of a forwarded copy
+  read back (`link.chat_id`), both on a real install.
+
 0.5.2 is the first tagged release (`v0.5.2`, on `main`). Earlier versions were never tagged; they are
 in the history of `main` (developed on the `sidecar-v1` branch, merged by PR #7).
 

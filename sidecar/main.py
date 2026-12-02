@@ -19,7 +19,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import bridge, download, journal, lifecycle, links, log, protocol, read, send, session
+from . import bridge, download, journal, lifecycle, links, log, protocol, read, send, session, voice_out
 
 logger = logging.getLogger("max_messenger.sidecar.main")
 
@@ -75,7 +75,7 @@ def make_dispatcher(data_dir: Path):
                               on_ready=lambda: incoming.on_ready())
     incoming = bridge.Bridge(conn, links.Links(data_dir / "bridge.db"), telegram_factory=telegram_factory,
                              journal=sends, notices=[sends.last(key) for key in recovered],
-                             voice_dir=data_dir / "voice-tmp")
+                             voice_dir=data_dir / "voice-tmp", voice_out=voice_out.convert)
     background = set()
 
     def spawn(coro):
@@ -106,7 +106,8 @@ def make_dispatcher(data_dir: Path):
     spawn(conn.start())
     return protocol.Dispatcher({"status": status, "reconnect": reconnect, "me": reader.me,
                                 "chats": reader.chats, "history": reader.history, "download": downloader.download,
-                                "prepare": sender.prepare, "send": sender.send, "cancel": sender.cancel,
+                                "prepare": sender.prepare, "prepare_forward": sender.prepare_forward,
+                                "send": sender.send, "cancel": sender.cancel,
                                 "outcome": sender.outcome, "bridge_configure": incoming.configure,
                                 "bridge_configure_dm": incoming.configure_dm, "bridge_say": incoming.say,
                                 "bridge_reply": incoming.reply, "bridge_command": incoming.command},

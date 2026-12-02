@@ -3,6 +3,10 @@
 It holds keys, states, times and ids, never a message text, a name or a phone number. After a crash
 `recover()` turns every send that may have reached MAX into `unknown` (never repeated on its own)
 and every bridge reply that was accepted but not started into `failed_before_send`.
+
+0.8.0: `!удалить` writes the deletion of a bridge reply under the reply's own key: `deleting` before MAX is
+asked, then `deleted` (read back: gone) or `delete_unverified` (MAX still has it, or could not be asked); a
+deletion cut by a restart becomes `delete_unverified`, never `deleted`.
 """
 import json
 import os
@@ -14,6 +18,7 @@ STATES = {
     "prepared", "superseded", "expired", "cancelled",           # a draft that never started
     "accepted",                                                 # a bridge reply queued to send
     "started", "sent", "sent_verified", "sent_unverified", "unknown", "failed_before_send",
+    "deleting", "deleted", "delete_unverified",                 # `!удалить` on a bridge reply (0.8.0)
 }
 # What a state left without an outcome means after a restart.
 RECOVERY = {
@@ -21,6 +26,7 @@ RECOVERY = {
     "accepted": "failed_before_send",
     "started": "unknown",
     "sent": "sent_unverified",
+    "deleting": "delete_unverified",
 }
 ID_FIELDS = {"chat_id", "max_message_id", "tg_chat_id", "tg_message_id", "thread_id"}
 CODE_FIELDS = {"source", "reason"}

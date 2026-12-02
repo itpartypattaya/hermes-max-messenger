@@ -318,6 +318,44 @@ class CommandTest(DmCase):
         self.assertEqual(self.calls.made, [])
         self.assertIn("ассистент", self.notices[0][2])
 
+    # -- 0.8.0: `!удалить` on her own message of the topic -----------------------------------
+    def test_delete_as_a_reply_to_her_own_message_goes_to_the_sidecar_and_never_to_the_model(self):
+        # her own message is neither a bridge post nor a post of the bot: the hook knows it only by its topic
+        self.calls.answer = {"ok": True, "status": "accepted"}
+        answer = self.hook()(event=event("!удалить", quote=quoted(7060, TOPIC_A)))
+        self.assertEqual(answer["action"], "skip")
+        self.assertEqual(self.said(), [("bridge_command", {"tg_chat_id": DM, "thread_id": TOPIC_A, "tg_message_id": REPLY,
+                                                           "reply_to": 7060, "command": "delete", "block": False})])
+        self.assertEqual(self.notices, [])
+
+    def test_delete_of_a_message_from_max_another_topic_or_by_someone_else_goes_nowhere(self):
+        for e in (event("!удалить", quote=quoted(POST_A, TOPIC_A)),        # the other person's message
+                  event("!удалить", quote=quoted(7060, TOPIC_B)),          # a message of another MAX chat
+                  event("!удалить", quote=quoted(7060, TOPIC_A), user_id=STRANGER)):
+            self.assertEqual(self.hook()(event=e)["action"], "skip")
+        self.assertEqual(self.calls.made, [])
+        self.assertIn("!удалить", self.notices[0][2], "the other person's message: the hint says how it works")
+        self.assertEqual(len(self.notices), 2, "a stranger gets no answer at all")
+
+    def test_a_lost_answer_of_the_sidecar_to_a_delete_says_check_max_not_not_done(self):
+        # the deletion may already be under way: "not done, repeat" would invite a second one
+        for status in ("sidecar_timeout", "sidecar_lost"):
+            self.notices.clear()
+            self.calls.answer = {"ok": False, "status": status}
+            self.hook()(event=event("!удалить", quote=quoted(7060, TOPIC_A)))
+            self.assertIn("проверьте", self.notices[0][2].lower())
+            self.assertNotIn("Повторите", self.notices[0][2])
+
+    def test_the_sidecar_answers_a_delete_itself(self):
+        for status in ("accepted", "duplicate", "not_own_message", "not_sent", "already_deleted", "delete_busy"):
+            self.calls.answer = {"ok": True, "status": status}
+            self.hook()(event=event("!удалить", quote=quoted(7060, TOPIC_A)))
+        self.assertEqual(self.notices, [])
+
+    def test_the_hint_names_delete(self):
+        self.hook()(event=event("!что-то"))
+        self.assertIn("!удалить", self.notices[0][2])
+
 
 class AttachmentTest(DmCase):
     def test_own_photo_document_video_and_voice_go_to_max(self):

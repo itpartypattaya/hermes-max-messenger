@@ -36,16 +36,22 @@ CAPTION_ATTR = "_telegram_caption_text"
 SENDABLE = ("photo", "document", "video", "voice", "audio")
 NOT_SENDABLE = ("sticker", "video_note", "animation", "contact", "location", "venue", "poll", "dice", "game")
 MEDIA = SENDABLE + NOT_SENDABLE
-COMMANDS = {"!скрыть": ("hide", False), "!блок": ("hide", True), "!вернуть": ("unhide", False)}
+COMMANDS = {"!скрыть": ("hide", False), "!блок": ("hide", True), "!вернуть": ("unhide", False),
+            "!удалить": ("delete", False)}
 TAKEN = {"accepted", "duplicate", "refused", "not_a_bridge_thread"}
-COMMAND_TAKEN = {"done", "duplicate", "unknown_sender", "not_a_bridge_message"}
+COMMAND_TAKEN = {"done", "duplicate", "unknown_sender", "not_a_bridge_message",  # the sidecar answers these itself
+                 "accepted", "not_own_message", "not_sent", "already_deleted", "delete_busy", "still_sending",
+                 "not_verified"}
+DELETE_UNKNOWN = ("⚠️ Неизвестно, принял ли мост «!удалить»: проверьте в приложении MAX, удалено ли сообщение, "
+                  "прежде чем повторять.")
 
 UNAVAILABLE = "❌ Сообщение не обработано: служебная база недоступна. Повторите через минуту."
 DISABLED = "❌ Мост в MAX выключен, сообщение не ушло."
 REPLACED = "❌ Эта ветка заменена новой: пишите собеседнику в новой ветке. Отсюда в MAX ничего не ушло."
 QUOTED_MAX = "ℹ️ Это ответ на сообщение из MAX — ассистент его не получил. Отвечайте человеку в его ветке."
 HINT = ("❓ Сообщения с «!» в MAX не уходят. Команды — ответом на сообщение человека: !скрыть — больше не "
-        "показывать его в мосте, !вернуть — показывать снова.")
+        "показывать его в мосте, !вернуть — показывать снова; ответом на своё сообщение: !удалить — удалить его "
+        "в MAX у всех.")
 SLASH = "ℹ️ Команды ассистента — в его темах. Отсюда в MAX ничего не ушло."
 NOT_THIS = "❌ Такое в MAX не уходит (стикеры, кружки, гифки, контакты, геопозиция, опросы)."
 ONE_BY_ONE = "❌ Не отправлено: несколько сообщений или файлов склеились. Отправьте их по одному."
@@ -242,10 +248,18 @@ def _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user
     """`!…` in a bridge topic: a known command as a reply to a message of a person of this chat goes to
     the sidecar; anything else gets a hint. Nothing goes to MAX."""
     known = COMMANDS.get(text.strip().lower())
-    ours = quote_info is not None and (
-        (quote_info["kind"] == "message" and quote_info["max_chat_id"] == topic["max_chat_id"])
-        or quote_info["kind"] == "post")
-    if known is None or not ours or user_id not in bridge["moderator_ids"]:
+    if known is not None and known[0] == "delete":
+        # her own message of this topic: neither a bridge post nor a post of the bot, known only by its topic;
+        # the sidecar checks in its journal that it went to MAX from here. Only who may write to MAX may delete.
+        ours = (quote_info is not None and quote_info["kind"] == "thread"
+                and quote_info["max_chat_id"] == topic["max_chat_id"])
+        allowed = bridge["allowed_user_ids"]
+    else:
+        ours = quote_info is not None and (
+            (quote_info["kind"] == "message" and quote_info["max_chat_id"] == topic["max_chat_id"])
+            or quote_info["kind"] == "post")
+        allowed = bridge["moderator_ids"]
+    if known is None or not ours or user_id not in allowed:
         log("bridge_command", status="hint")
         return say(HINT)
     command, block = known
@@ -256,6 +270,8 @@ def _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user
     log("bridge_command", status=status, command=command)
     if status in COMMAND_TAKEN:
         return None
+    if command == "delete" and status in ("sidecar_timeout", "sidecar_lost"):  # it may be under way already
+        return say(DELETE_UNKNOWN)
     if status == "bridge_not_ready" and sync is not None:
         sync.kick(force=True)
     say(COMMAND_NOT_READY if status == "bridge_not_ready" else COMMAND_NOT_DONE)

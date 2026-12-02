@@ -231,6 +231,12 @@ class Links:
             raise
         return "changed" if changed else "unchanged"
 
+    def take_command(self, tg_chat_id: int, tg_message_id: int) -> bool:
+        """Mark a Telegram message as a command taken (0.8.0, `!удалить`); False when it was taken before."""
+        with self._db:
+            return bool(self._db.execute("INSERT OR IGNORE INTO commands VALUES (?, ?, ?)",
+                                         (tg_chat_id, tg_message_id, self._clock())).rowcount)
+
     # -- topics of the direct chat (0.5.0) --------------------------------------------------
     def add_topic(self, tg_chat_id: int, thread_id: int, max_chat_id: int):
         """The new current topic of a MAX chat; the one it had stays, no longer current."""

@@ -1,7 +1,8 @@
 """Tool handlers. Every tool: the access gate first, then the setup check, then the sidecar, each
 call within its own deadline (a hung sidecar must not hang the agent).
 
-Sending is two tools and a human in between:
+Sending is two tools and a human in between (forwarding, 0.8.0, too: `max_forward_draft` instead of
+`max_send_draft`, the same `max_send_confirm`):
 - `max_send_draft`: the sidecar prepares a draft (finds the chat, keeps the text), the handler posts
   the preview in this chat; a preview that is too long or did not arrive cancels the draft;
 - `max_send_confirm`: the hook asks a human (see `hooks.py`); the handler sends only with that
@@ -71,7 +72,8 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
 
     def refused(tool: str):
         current = facts()
-        reason = gate.refusal(current, get_config, sending=tool in ("max_send_draft", "max_send_confirm"))
+        reason = gate.refusal(current, get_config,
+                              sending=tool in ("max_send_draft", "max_forward_draft", "max_send_confirm"))
         if reason:
             log("gate_refused", tool=tool, reason=reason, platform=(current or {}).get("platform"),
                 chat_type=(current or {}).get("chat_type"), source=(current or {}).get("source"))
@@ -103,6 +105,29 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
             return json.dumps(ask_sidecar("outcome", {"draft_id": args["draft_id"]}), ensure_ascii=False)
         return json.dumps(ask_sidecar("status", {}), ensure_ascii=False)
 
+    def show(session_key, draft_id, shown):
+        """Post the preview of a draft; a preview too long or not delivered cancels the draft (an answer)."""
+        def cancel(reason):
+            ask_sidecar("cancel", {"session_key": session_key, "draft_id": draft_id, "reason": reason})
+
+        if preview.utf16_len(shown) > preview.LIMIT_UTF16:
+            cancel("too_long")
+            return json.dumps({"status": "too_long", "hint": "Split the message into shorter parts."})
+        delivered = _ok(post_message(shown))
+        log("preview_posted", draft=draft_id[:6], delivered=delivered, preview_utf16=preview.utf16_len(shown))
+        if not delivered:
+            cancel("preview_failed")
+            return json.dumps({"status": "preview_failed",
+                               "hint": "The preview did not reach the chat, so there is nothing to confirm."})
+        return None
+
+    def ready(draft_id, prepared):
+        out = {"status": "draft_ready", "draft_id": draft_id,
+               "next": "Call max_send_confirm with this draft_id; a human confirms it there."}
+        if prepared.get("warning"):
+            out["warning"] = prepared["warning"]
+        return json.dumps(out)
+
     def send_draft(args: dict, **kwargs) -> str:
         current, refusal = refused("max_send_draft")
         if refusal:
@@ -129,24 +154,38 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         if prepared.get("status") != "draft_ready":
             return json.dumps(prepared, ensure_ascii=False)
         draft_id = prepared["draft_id"]
-
-        def cancel(reason):
-            ask_sidecar("cancel", {"session_key": session_key, "draft_id": draft_id, "reason": reason})
-
-        shown = preview.preview(prepared, text)
-        if preview.utf16_len(shown) > preview.LIMIT_UTF16:
-            cancel("too_long")
-            return json.dumps({"status": "too_long", "hint": "Split the message into shorter parts."})
-        result = post_message(shown)
-        delivered = _ok(result)
-        log("preview_posted", draft=draft_id[:6], delivered=delivered, preview_utf16=preview.utf16_len(shown))
-        if not delivered:
-            cancel("preview_failed")
-            return json.dumps({"status": "preview_failed",
-                               "hint": "The preview did not reach the chat, so there is nothing to confirm."})
+        failed = show(session_key, draft_id, preview.preview(prepared, text))
+        if failed:
+            return failed
         drafts.create(session_key, draft_id, chat_id, prepared["chat"].get("title"), len(text))
-        return json.dumps({"status": "draft_ready", "draft_id": draft_id,
-                           "next": "Call max_send_confirm with this draft_id; a human confirms it there."})
+        return ready(draft_id, prepared)
+
+    def forward_draft(args: dict, **kwargs) -> str:
+        current, refusal = refused("max_forward_draft")
+        if refusal:
+            return refusal
+        off = sending_off()
+        if off:
+            return off
+        args = args if isinstance(args, dict) else {}
+        chat_id, source_chat_id = args.get("chat_id"), args.get("from_chat_id")
+        message_id = _message_id(args.get("message_id"))
+        if type(chat_id) is not int or type(source_chat_id) is not int or message_id is None:  # noqa: E721
+            return json.dumps({"status": "invalid_arguments",
+                               "hint": "Need integers chat_id (where to, from max_chats), from_chat_id and "
+                                       "message_id (the message, from max_history)."})
+        session_key = current["session_key"]
+        drafts.drop_session(session_key)  # the sidecar replaces them too, whatever comes next
+        prepared = ask_sidecar("prepare_forward", {"session_key": session_key, "chat_id": chat_id,
+                                                   "from_chat_id": source_chat_id, "message_id": message_id})
+        if prepared.get("status") != "draft_ready":
+            return json.dumps(prepared, ensure_ascii=False)
+        draft_id = prepared["draft_id"]
+        failed = show(session_key, draft_id, preview.forward_preview(prepared))
+        if failed:
+            return failed
+        drafts.create(session_key, draft_id, chat_id, prepared["chat"].get("title"), 0, kind="forward")
+        return ready(draft_id, prepared)
 
     def send_confirm(args: dict, **kwargs) -> str:
         current, refusal = refused("max_send_confirm")
@@ -170,5 +209,6 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
     handlers = {name: read_tool_for(name) for name in READ_TOOLS}
     handlers["max_status"] = status  # the sidecar `status`, or `outcome` of one draft
     handlers["max_send_draft"] = send_draft
+    handlers["max_forward_draft"] = forward_draft
     handlers["max_send_confirm"] = send_confirm
     return handlers

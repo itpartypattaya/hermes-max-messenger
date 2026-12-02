@@ -73,6 +73,8 @@ class FakeMax:
         self.stored_elements = None  # formatting the server keeps instead (a mismatch)
         self.drop_reply_link = False
         self.lose_sent = False   # `get_message` does not find the sent message
+        self.forwarded = []      # (chat_id, message_id, source_chat_id) as handed to PyMax (0.8.0)
+        self.drop_forward_link = False  # the forwarded copy reads back without its FORWARD link
         self._next_id = 500
 
     def me(self):
@@ -113,6 +115,24 @@ class FakeMax:
         kept = message(self._next_id, self.stored_sender or ME, self.stored_text or clean,
                        link=None if self.drop_reply_link else link,
                        elements=from_server(elements if self.stored_elements is None else self.stored_elements))
+        kept["attaches"] = []
+        if not self.lose_sent:
+            self.store[(chat_id, kept["id"])] = kept
+        return dict(kept)
+
+
+    async def forward_message(self, chat_id, message_id, source_chat_id):
+        """What PyMax 2.5.0 `forward_message` gives: a new message of the account in `chat_id`, empty text,
+        `link` of type FORWARD with the source chat and the forwarded message (0.8.0)."""
+        self.calls.append("forward_message")
+        self.forwarded.append((chat_id, message_id, source_chat_id))
+        await self._wait(self.send_delay)
+        if self.send_error is not None:
+            raise self.send_error
+        source = self.store.get((source_chat_id, message_id))
+        self._next_id += 1
+        link = None if self.drop_forward_link else {"type": "FORWARD", "chat_id": source_chat_id, "message": source}
+        kept = message(self._next_id, self.stored_sender or ME, "", link=link)
         kept["attaches"] = []
         if not self.lose_sent:
             self.store[(chat_id, kept["id"])] = kept

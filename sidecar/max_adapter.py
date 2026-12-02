@@ -14,14 +14,19 @@ Contract with the core (`session.Connection`), see also `contract.py`:
   that asks MAX for names does not wait inside PyMax's dispatch.
 """
 import asyncio
+import importlib
 import logging
+import pkgutil
 from pathlib import Path
 
+import pydantic
+import pymax.types
 from pymax import ExtraConfig, WebClient
 from pymax.exceptions import ApiError, PyMaxError, UploadError
 from pymax.files import File, Photo, Video, Voice
 from pymax.formatting.markdown import Formatter
 from pymax.protocol.enums import Opcode
+from pymax.types.domain.attachments.sticker import StickerAttachment
 
 from .contract import AuthRequired, NotSent, NotUploaded
 
@@ -44,6 +49,43 @@ def _attachment(item):
             raise NotUploaded()
         return Voice(data, name=name, duration=item["duration"])
     return File(data, name=name)
+
+def _models_holding(model) -> list:
+    """The PyMax models whose schema holds `model`, found by walking `pymax.types`."""
+    found = set()
+    for info in pkgutil.walk_packages(pymax.types.__path__, "pymax.types."):
+        try:
+            module = importlib.import_module(info.name)
+        except Exception:  # a module PyMax itself does not load here is not ours to fix
+            continue
+        for value in vars(module).values():
+            if (isinstance(value, type) and issubclass(value, pydantic.BaseModel) and value is not model
+                    and model.__name__ in repr(getattr(value, "__pydantic_core_schema__", ""))):
+                found.add(value)
+    return sorted(found, key=lambda m: (m.__module__, m.__name__))
+
+
+def relax_sticker_time() -> int:
+    """PyMax 2.5.0 bug #116 (open since 30.11.2026): a sticker without `time` (sent from a third-party MAX app) as
+    the last message of any chat breaks the whole login, since `StickerAttachment.time` is required and the login
+    answer carries the last messages of all chats. `time` becomes optional (0), and every model holding a sticker
+    is rebuilt, as many rounds as there are such models, so the change reaches the outermost one (checked in the
+    venv 03.12.2026: 5 models, 0.07 s). Returns how many were rebuilt; 0 once PyMax has fixed it itself."""
+    field = StickerAttachment.model_fields.get("time")
+    if field is None or not field.is_required():
+        return 0
+    holders = _models_holding(StickerAttachment)
+    field.default = 0
+    StickerAttachment.model_rebuild(force=True)
+    for _ in holders:
+        for model in holders:
+            model.model_rebuild(force=True)
+    log.info("PyMax #116: a sticker without time no longer breaks the login (%d models rebuilt)", len(holders))
+    return len(holders)
+
+
+relax_sticker_time()
+
 
 class _RestoreOnly:
     """AuthFlow that never signs in: PyMax calls it only when there is no saved session."""
@@ -163,6 +205,20 @@ class MaxAdapter:
         except ApiError:
             raise NotSent() from None
         return message.model_dump()
+
+    async def forward_message(self, chat_id, message_id, source_chat_id) -> dict:
+        """Forward one message to `chat_id` (0.8.0): the new message of the account, `link` of type FORWARD.
+        An error answer of the server is `NotSent`; anything else leaves the outcome unknown, as a send."""
+        try:
+            message = await self._client.forward_message(chat_id, message_id, source_chat_id)
+        except ApiError:
+            raise NotSent() from None
+        return message.model_dump()
+
+    async def delete_message(self, chat_id, message_id):
+        """Delete one own message for everyone (0.8.0, `!удалить`). PyMax 2.5.0 answers only "taken"
+        (`MSG_DELETE`): the caller reads the message back to know the outcome."""
+        await self._client.delete_message(chat_id, [message_id], for_me=False)
 
     @staticmethod
     def canonical(text):

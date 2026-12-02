@@ -113,5 +113,21 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
 
+
+class DeleteStatesTest(unittest.TestCase):
+    """0.8.0: a deletion cut by a restart is never taken for done, and may be tried again."""
+
+    def test_a_deletion_left_without_an_outcome_is_unverified_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "journal.jsonl"
+            first = journal.Journal(path)
+            first.record("tg:1:2", "sent_verified", source="bridge", chat_id=5, max_message_id=9)
+            first.record("tg:1:2", "deleting", source="bridge", chat_id=5, max_message_id=9)
+            again = journal.Journal(path)
+            self.assertEqual(again.recover(), {"tg:1:2": "delete_unverified"})
+            last = again.last("tg:1:2")
+            self.assertEqual((last["state"], last["max_message_id"]), ("delete_unverified", 9))
+
+
 if __name__ == "__main__":
     unittest.main()
