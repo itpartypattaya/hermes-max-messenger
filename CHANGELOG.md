@@ -60,6 +60,10 @@
   2.4.1; owner's decision 03.12.2026: re-encode first, then one live test). ffmpeg works through stdin
   and stdout, nothing on disk, 30 s at most; the length is read from what is sent. Without ffmpeg, or
   when it fails, the voice goes as it came, as before. Not checked live yet.
+- A fix around PyMax 2.5.0 bug #116 (open upstream): a sticker without `time` (sent from a third-party
+  MAX app) as the last message of any chat broke the whole login, so the sidecar could not connect until
+  someone wrote in that chat. The adapter now makes that field optional when it loads and rebuilds the
+  PyMax models that hold a sticker (owner's decision 03.12.2026); it does nothing once PyMax fixes it.
 - Upgrading: restart the sidecar after updating the plugin (`hermes max-messenger stop` / `start`, or
   `systemctl --user restart max-messenger`); an older sidecar does not know the new operations.
 - Not checked live yet: deleting for everyone and its time limit in MAX, the shape of a forwarded copy
