@@ -272,9 +272,12 @@ bridge:
   document.
 - **The file link** is asked of MAX right before the upload, so a queue or a gap never leaves dead
   links; a link that still does not answer is asked for once more (a photo: its message is read again).
-- **Telegram trouble.** Not reached or 5xx: the queue waits and the attachment goes later. An upload
-  with no answer in time may have reached Telegram: the bridge posts nothing more for it, neither the
-  attachment again nor a text. If the topic does not have it, look in MAX.
+- **Telegram trouble.** Not reached, 5xx or asked to wait: the queue waits and the attachment goes
+  later. A file already downloaded waits in memory (one at a time) and is not asked of MAX again. An
+  upload with no answer in time may have reached Telegram: the bridge posts nothing more for it, neither
+  the attachment again nor a text. If the topic does not have it, look in MAX.
+- **MAX disconnected** when a file's turn comes: the file waits up to 10 minutes for MAX to come back
+  and goes as the file; if MAX stays away, as text. MAX connected but giving no link: text at once.
 - **Memory and logs.** A file is downloaded into the sidecar's memory, one at a time; its contents,
   name and link never reach the disk or the logs.
 - **Where the files go.** Photos and documents of the people who write to you (CVs, scans) land in

@@ -29,7 +29,9 @@ What goes to the topic:
   once more: a file's link anew, a photo's message read again). A file MAX marks `unsafe` is never
   downloaded, nor one over `max_bytes`; those, a failed download, and an attachment Telegram does not
   take in any form (a photo it refuses goes as a document first) are posted as text saying what it was
-  and to open it in MAX. Telegram not reached or 5xx: the queue waits, the attachment goes later. An
+  and to open it in MAX. Telegram not reached, 5xx or 429: the queue waits and the attachment goes later,
+  downloaded once (one file waits in memory, MAX is not asked again). MAX not connected when a file's
+  turn comes: it waits for MAX up to `MAX_WAIT`, then goes as text. An
   upload with no answer in time may have landed: nothing more is posted for it (no second post), the
   message counts as handled. Several photos or files in one message, videos and stickers stay marks;
 - a contact as its name, plus its phone number only with `contact_phone` (the owner's choice; MAX
@@ -160,6 +162,7 @@ PHOTO_LIMIT = 10 * 1024 * 1024  # what Telegram takes as a photo; a bigger one g
 FETCH_TIMEOUT = 60.0           # fetching one photo or file from MAX
 UPLOAD_TIMEOUT = 130.0         # the client's own limit for an upload (120 s) and a margin
 EXPIRED = {403, 404, 410}      # a link that may have run out: asked for once more
+MAX_WAIT = 600.0               # a file whose link needs MAX waits this long for MAX to come back
 NAME_LIMIT = 128
 PHOTO_AS_TEXT = {"failed": "[фото — сюда не загрузилось, смотрите в MAX]",
                  "too_big": "[фото больше {limit} — смотрите в MAX]"}
@@ -316,6 +319,7 @@ class Bridge:
         self._deferred, self._remade, self._renew = {}, set(), set()
         self._failed_creates, self._given, self._given_loaded = [], {}, False
         self._wake = asyncio.Event()  # set when something is queued: a pump waiting for a chat goes on
+        self._held = None  # (queue item, bytes): a downloaded file whose upload waits for Telegram
         self._summaries = None if voice_dir is None else Summaries(
             voice_dir, done=self._summary_done, spawn=spawn_voice, timeout=voice_timeout)
 
@@ -362,6 +366,7 @@ class Bridge:
             self.links.put("enabled", "0")
             self._queue.clear()
             self._queued.clear()
+            self._held = None
             await self._drop_client()
             return {"ok": True, "status": "ok", "bridge": self.state()}
         target = (f"dm:{settings['chat_id']}" if layout == "dm"
@@ -699,7 +704,17 @@ class Bridge:
         Telegram as a photo nor as a document). Telegram not reached or 5xx: None, the queue waits. An
         upload with no answer in time: `UNKNOWN`, nothing more is posted for it."""
         media, s = item["media"], self._settings
-        data, why = await self._media_data(media, s["media"]["max_bytes"])
+        held, self._held = self._held, None
+        if held is not None and held[0] is item:  # downloaded before Telegram asked to wait
+            data, why = held[1], None
+        else:
+            if media["kind"] == "document" and self._conn.adapter is None:  # its link needs MAX
+                waited = self._clock() - item.setdefault("max_away_since", self._clock())
+                if waited < MAX_WAIT:
+                    logger.info("bridge: a file waits for MAX to come back")
+                    await self._nap(min(MAX_WAIT - waited, 30))
+                    return None
+            data, why = await self._media_data(media, s["media"]["max_bytes"])
         if data is None:
             logger.warning("bridge: a %s went as text (%s)", media["kind"], why)
             return await self._post(self._media_text(item, why), thread_id)
@@ -715,12 +730,14 @@ class Bridge:
             except TelegramError as exc:
                 if exc.status == 429:
                     logger.warning("bridge: telegram asked to wait %s s", exc.retry_after)
+                    self._held = (item, data)
                     await self._sleep(exc.retry_after if exc.retry_after is not None else 5)
                     return None
                 if exc.timed_out:
                     logger.warning("bridge: a %s upload got no answer in time; not posted again", way)
                     return UNKNOWN
                 if exc.status is None or exc.status >= 500:
+                    self._held = (item, data)
                     return await self._backoff(exc.status)
                 logger.warning("bridge: telegram did not take a %s (%s)", way, exc.status)
                 continue
@@ -728,6 +745,7 @@ class Bridge:
                 logger.warning("bridge: a %s upload got no answer in time; not posted again", way)
                 return UNKNOWN
             except Exception as exc:  # the client failed in a way it should not
+                self._held = (item, data)
                 return await self._backoff(type(exc).__name__)
             self._took()
             return message_id

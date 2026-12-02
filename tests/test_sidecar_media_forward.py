@@ -189,8 +189,9 @@ class MediaCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def make_bridge(self):
+        self.connection = FakeConnection(self.max)
         return bridge_mod.Bridge(
-            FakeConnection(self.max), links_mod.Links(self.dir / "bridge.db", clock=self.clock),
+            self.connection, links_mod.Links(self.dir / "bridge.db", clock=self.clock),
             journal=journal_mod.Journal(self.dir / "journal.jsonl"),
             telegram_factory=lambda token: MediaTelegram(token, self.wire, self.clock),
             clock=self.clock, sleep=self.clock.sleep, fetch_media=self.served)
@@ -325,14 +326,23 @@ class PhotoAndFileTest(MediaCase):
 
 
 class LinkTest(MediaCase):
-    def test_after_a_429_the_file_goes_with_a_new_link(self):
+    def test_after_a_429_the_file_goes_without_asking_max_again(self):
         self.configure()
         self.wire.document_errors = [contract.TelegramError(429, retry_after=30)]
         self.incoming(with_attaches(msg(1, DM, PEER, "", t=T0 + 1), document()))
         self.assertIn(30, self.clock.slept)
-        self.assertEqual(len(self.max.links), 2)
-        self.assertEqual(self.served.urls[-1], "https://fd.oneme.ru/?rq=SECRET-FILE-LINK-2&expires=1796310000")
-        self.assertEqual(len(self.documents()), 1)
+        self.assertEqual(len(self.max.links), 1, "the file waited in memory: no new link")
+        self.assertEqual(len(self.served.urls), 1, "and no second download")
+        self.assertEqual([d["document"] for d in self.documents()], [PDF])
+
+    def test_while_telegram_is_down_the_photo_is_downloaded_once(self):
+        self.configure()
+        self.wire.photo_errors = [contract.TelegramError(None), contract.TelegramError(502),
+                                  contract.TelegramError(None)]
+        self.incoming(with_attaches(msg(1, DM, PEER, "", t=T0 + 1), photo()))
+        self.assertEqual(self.served.urls, [PHOTO_URL])
+        self.assertEqual([p["photo"] for p in self.photos()], [WEBP])
+
 
     def test_the_link_is_asked_for_right_before_the_upload_not_when_queued(self):
         self.configure()
@@ -381,6 +391,64 @@ class LinkTest(MediaCase):
         self.assertLessEqual(len(self.served.urls), 2, "asked again once, not in a loop")
         self.assertEqual(self.bridge.links.lookup(TG_DM, self.wire.posts[-2]["message_id"]),
                          {"max_chat_id": DM, "max_message_id": 1})
+
+    def test_a_file_that_waited_never_goes_with_the_next_post_of_someone_else(self):
+        """The sender of a waiting file is hidden during the pause: the next post (another person's photo)
+        carries its own photo, never the bytes that waited."""
+        self.configure()
+        self.max.chats[NEW_DM] = new_dialog()
+        self.wire.document_errors = [contract.TelegramError(429, retry_after=11)]
+
+        async def hide_and_another_comes():
+            self.bridge.links.apply(TG_DM, 5555, PEER, True)
+            await self.bridge.on_message(with_attaches(msg(1, NEW_DM, OTHER_PERSON, "", t=T0 + 2), photo()))
+        self.clock.hooks[11] = hide_and_another_comes
+        self.incoming(with_attaches(msg(1, DM, PEER, "", t=T0 + 1), document()))
+        self.go(self.bridge.idle())
+        self.assertEqual(self.documents(), [], "the hidden sender's file is not posted")
+        self.assertEqual([p["photo"] for p in self.photos()], [WEBP])
+        self.assertEqual(self.photos()[0]["thread_id"], self.thread(NEW_DM))
+
+    def test_a_file_waits_while_max_is_disconnected_and_goes_when_it_is_back(self):
+        self.configure()
+        self.restart()
+        self.max.add(msg(1, DM, PEER, "сначала текст", t=T0 + 1))
+        self.max.add(with_attaches(msg(2, DM, PEER, "", t=T0 + 2), document()))
+        self.wire.errors = [contract.TelegramError(None)]  # the text waits a second: MAX drops meanwhile
+
+        async def max_drops():
+            self.connection.state = "connecting"
+        self.clock.hooks[1] = max_drops
+
+        async def max_is_back():
+            self.connection.state = "ready"
+            await self.bridge.on_ready()
+        self.clock.hooks[30] = max_is_back
+        self.configure()
+        self.assertEqual([d["document"] for d in self.documents()], [PDF], "the file itself, not a text")
+        self.assertEqual(self.max.links, [(DM, 2, 601)])
+        self.assertFalse([t for t in self.texts_in(self.thread()) if NAME in t])
+
+    def test_a_file_whose_max_stays_away_goes_as_text_after_ten_minutes_and_the_bridge_goes_on(self):
+        self.configure()
+        self.restart()
+        self.max.add(msg(1, DM, PEER, "сначала текст", t=T0 + 1))
+        self.max.add(with_attaches(msg(2, DM, PEER, "", t=T0 + 2), document()))
+        self.max.add(msg(3, DM, PEER, "после файла", t=T0 + 3))
+        self.wire.errors = [contract.TelegramError(None)]
+
+        async def max_drops():
+            self.connection.state = "connecting"
+        self.clock.hooks[1] = max_drops
+        start = self.clock()
+        self.configure()
+        texts = self.texts_in(self.thread())
+        self.assertIn(NAME, texts[-2])
+        self.assertIn("MAX", texts[-2])
+        self.assertIn("после файла", texts[-1])
+        self.assertEqual(self.documents(), [])
+        self.assertGreaterEqual(self.clock() - start, 600, "it waited ten minutes for MAX")
+        self.assertLess(self.clock() - start, 700)
 
     def test_a_file_link_max_does_not_give_goes_as_text(self):
         for error in (RuntimeError("Missing payload"), asyncio.TimeoutError()):

@@ -15,9 +15,13 @@ in the history of `main` (developed on the `sidecar-v1` branch, merged by PR #7)
   Those, a failed download and an attachment Telegram takes neither as a photo nor as a document go as
   text saying what it was (name, size) and to open it in MAX. A photo over 10 MB, or refused as a
   photo, goes as a document. One bad file never holds the queue.
-- Telegram not reached or 5xx: the queue waits, the attachment goes later. An upload with no answer in
+- Telegram not reached, 5xx or 429: the queue waits, the attachment goes later; a file already
+  downloaded waits in memory (one at a time) and is not asked of MAX again. An upload with no answer in
   time (`TelegramError.timed_out`, new) may have reached Telegram: nothing more is posted for it and
-  the message counts as handled. Media turned off while a post waits: it goes with marks, as before.
+  the message counts as handled; a connection timeout counts as not reached. Media turned off while a
+  post waits: it goes with marks, as before.
+- MAX disconnected when a file's turn comes: the file waits up to 10 minutes for MAX (woken by the
+  reconnection), then goes as text. A file name keeps its letters in the upload (not percent codes).
 - Still marks: several photos or files in one message (albums), videos, stickers. Voice messages are
   unchanged.
 - `media.fetch` holds a file once in memory (a growing `bytearray`, not chunks plus a joined copy).
