@@ -83,8 +83,9 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
   journal of sends (`journal.jsonl`), the attachments the agent downloaded (`downloads/`, each
   deleted 24 hours after it was last asked for, at the next download or sidecar start) and story
   pictures (`stories/`, read-only, removed after 24 hours).
-- **ffmpeg** (0.9.0, stories only) is run by the sidecar on its own copy of the picture, with a fixed
-  filter and a 60 s limit; without ffmpeg there are no stories, everything else works.
+- **ffmpeg** is run by the sidecar with fixed arguments: on its own copy of a story picture (0.9.0,
+  60 s at most) and on a voice message for MAX (0.8.0, through stdin and stdout, 30 s at most).
+  Without ffmpeg there are no stories and a voice goes to MAX as it came; everything else works.
 
 ## Requirements
 - Linux or macOS (unix socket, `flock`). Windows is not supported.
@@ -214,7 +215,9 @@ bridge:
 - **Telegram → MAX: anything you write in a topic goes to that MAX chat**, no reply needed: text, a
   photo, a file, a video, a voice message (as a voice message), a forward (marked "Переслано от …").
   A file is fetched from Telegram (20 MB at most) and uploaded to MAX; a send counts as checked only
-  when MAX has the attachment too. Replying to a bridge post makes your message a reply in MAX.
+  when MAX has the attachment too. Replying to a bridge post makes your message a reply in MAX. A
+  voice message is re-encoded first to what MAX is known to take (Ogg Opus, mono, 48 kHz, 32 kbit/s;
+  0.8.0), when ffmpeg is on the machine; without it, it goes as it came.
 - **What does not go to MAX:** stickers, round videos, GIFs, contacts, locations, polls, albums and
   several photos or files at once, a forward together with your own text, a quote of another chat,
   a forwarded post of the bot, and any message with a line starting with `!` or `/`. The bot answers
@@ -400,7 +403,8 @@ nothing asks for a code or a QR on its own.
   dependencies, some with native code (pydantic-core, zstandard, aiohttp, msgpack), from PyPI,
   checked against the hashes in the lock file, into a separate venv. The repository holds no
   binaries. Media from MAX is downloaded by the bridge and by `max_download`, never run; story
-  pictures are converted by the local ffmpeg.
+  pictures and voice messages for MAX are converted by the local ffmpeg (a voice through its stdin
+  and stdout).
 - **A long-running process.** The sidecar keeps a permanent connection to MAX. PyMax trusts an
   extra root certificate for its own uploads.
 - **Secrets outside Hermes.** The MAX session is a SQLite file in the plugin data dir (`0700`; files

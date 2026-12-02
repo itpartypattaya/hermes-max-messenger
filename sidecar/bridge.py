@@ -315,8 +315,9 @@ def _delete_ids(rec) -> dict:
 class Bridge:
     def __init__(self, conn, links, *, telegram_factory, journal=None, notices=(), clock=time.time,
                  sleep=asyncio.sleep, per_minute=PER_MINUTE, history=HISTORY, timeout=15.0, fetch_media=fetch_file,
-                 voice_dir=None, spawn_voice=None, voice_timeout=VOICE_TIMEOUT):
+                 voice_dir=None, spawn_voice=None, voice_timeout=VOICE_TIMEOUT, voice_out=None):
         self._conn = conn
+        self._voice_out = voice_out  # a voice of a topic re-encoded for MAX (0.8.0), or None: as it came
         self.links = links
         self._journal = journal
         # records of bridge replies a restart closed: answered once a Telegram client exists
@@ -1465,7 +1466,12 @@ class Bridge:
             except Exception as exc:
                 logger.warning("bridge: a file of the topic was not fetched (%s)", _why(exc))
                 return self._journal.record(key, "failed_before_send", reason="file_failed", **ids)
-            attachment = {"kind": file["kind"], "data": data, "name": path.rsplit("/", 1)[-1] or "file",
+            name = path.rsplit("/", 1)[-1] or "file"
+            if file["kind"] == "voice" and self._voice_out is not None:
+                converted = await self._voice_out(data)
+                if converted is not None:
+                    data, name = converted, "voice.ogg"
+            attachment = {"kind": file["kind"], "data": data, "name": name,
                           "duration": ogg_seconds(data) if file["kind"] == "voice" else None}
         await deliver(adapter, self._journal, key, chat_id=ids["chat_id"], text=job["text"],
                       reply_to=job["reply_to"], canonical=adapter.canonical(job["text"]),
