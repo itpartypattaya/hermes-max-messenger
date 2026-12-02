@@ -1,27 +1,29 @@
-"""Tool handlers.
+"""Tool handlers. Every tool: the access gate first, then the setup check, then the sidecar, each
+call within its own deadline (a hung sidecar must not hang the agent).
 
-0.2.0 is a probe build: the read tools still report the sidecar state, and the send tools run the
-whole confirmation path (gate, draft, preview in chat, human approval) but never send to MAX.
+Sending is two tools and a human in between:
+- `max_send_draft`: the sidecar prepares a draft (finds the chat, keeps the text), the handler posts
+  the preview in this chat; a preview that is too long or did not arrive cancels the draft;
+- `max_send_confirm`: the hook asks a human (see `hooks.py`); the handler sends only with that
+  human's "yes" to this very draft, once.
 """
 import json
 from pathlib import Path
 from typing import Callable
 
-from . import client, gate
+from . import client, gate, preview
 from .drafts import Drafts
 
-SEND_TOOLS = ("max_send_draft", "max_send_confirm")
-READ_TOOLS = ("max_me", "max_chats", "max_history", "max_status")
-PREVIEW_LIMIT_UTF16 = 3000
-
-
-def utf16_len(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
-
-
-def preview_text(draft_id: str, chat_id: int, text: str) -> str:
-    return (f"MAX draft #{draft_id[:6]} → chat {chat_id}\n"
-            f"Probe build: nothing will be sent to MAX.\n\n{text}")
+# tool → (sidecar operation, the arguments it may pass on)
+READ_TOOLS = {
+    "max_me": ("me", ()),
+    "max_chats": ("chats", ("before_ms",)),
+    "max_history": ("history", ("chat_id", "before_ms")),
+}
+CALL_TIMEOUT = 10.0  # the sidecar gives MAX 8 s per operation
+ENVELOPE = ("proto", "id")
+SEND_LOST = ("The answer of the sidecar to this send was lost: the message may or may not have "
+             "reached MAX. Do not send it again; check it with max_status (draft_id) or max_history.")
 
 
 def _ok(result) -> bool:
@@ -30,79 +32,137 @@ def _ok(result) -> bool:
     return get("ok", False) is True and get("delivered", True) is not False
 
 
+def _message_id(value):
+    """A MAX message id from the model: an integer, or its digits as a string; else None."""
+    if type(value) is int and value > 0:  # noqa: E721 - bool is not an id
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 20:
+        return int(value)
+    return None
+
+
 def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
                   drafts: Drafts, post_message: Callable[[str], object],
                   facts: Callable[[], dict] = gate.session_facts,
-                  log: Callable[..., None] = lambda *a, **k: None) -> dict:
+                  log: Callable[..., None] = lambda *a, **k: None,
+                  call: Callable = client.call, sync=None) -> dict:
     """Handlers keyed by tool name. `get_data_dir` resolves the per-profile data dir on each call."""
 
-    def state() -> dict:
+    def ask_sidecar(op: str, args: dict) -> dict:
+        if sync is not None:
+            sync.kick()  # the bridge settings, in a thread: the tool does not wait for it
         try:
-            return client.probe(get_data_dir())
+            data_dir = get_data_dir()
         except FileNotFoundError:
             # plugin_data_dir() raises it when the bound profile was deleted or renamed.
             return {"status": "profile_unavailable",
                     "hint": "The Hermes profile of this session no longer exists."}
+        setup = client.setup_state(data_dir)
+        if setup["status"] != "ok":
+            return setup
+        resp = call(data_dir, op, args, CALL_TIMEOUT)
+        return {k: v for k, v in resp.items() if k not in ENVELOPE}
 
     def refused(tool: str):
         current = facts()
-        reason = gate.refusal(current, get_config)
+        reason = gate.refusal(current, get_config, sending=tool in ("max_send_draft", "max_send_confirm"))
         if reason:
-            log("gate_refused", tool=tool, reason=reason,
-                platform=(current or {}).get("platform"), chat_type=(current or {}).get("chat_type"))
+            log("gate_refused", tool=tool, reason=reason, platform=(current or {}).get("platform"),
+                chat_type=(current or {}).get("chat_type"), source=(current or {}).get("source"))
             return current, json.dumps({"status": "refused", "reason": reason})
         return current, None
 
+    def sending_off():
+        if gate.switch(get_config, "send_enabled"):
+            return None
+        return json.dumps({"status": "send_disabled",
+                           "hint": "Sending is off (`send_enabled: false` in plugin settings)."})
+
     def read_tool_for(name):
+        op, allowed = READ_TOOLS[name]
+
         def read_tool(args: dict, **kwargs) -> str:
             _, refusal = refused(name)
-            return refusal or json.dumps(state())
+            if refusal:
+                return refusal
+            passed = {k: args[k] for k in allowed if isinstance(args, dict) and k in args}
+            return json.dumps(ask_sidecar(op, passed), ensure_ascii=False)
         return read_tool
+
+    def status(args: dict, **kwargs) -> str:
+        _, refusal = refused("max_status")
+        if refusal:
+            return refusal
+        if isinstance(args, dict) and args.get("draft_id") is not None:
+            return json.dumps(ask_sidecar("outcome", {"draft_id": args["draft_id"]}), ensure_ascii=False)
+        return json.dumps(ask_sidecar("status", {}), ensure_ascii=False)
 
     def send_draft(args: dict, **kwargs) -> str:
         current, refusal = refused("max_send_draft")
         if refusal:
             return refusal
-        if not get_config("send_enabled", default=False):
-            return json.dumps({"status": "send_disabled",
-                               "hint": "Sending is off (`send_enabled: false` in plugin settings)."})
-        chat_id, text = args.get("chat_id"), args.get("text")
-        if not isinstance(chat_id, int) or isinstance(chat_id, bool) or not isinstance(text, str) or not text.strip():
-            return json.dumps({"status": "invalid_arguments", "hint": "Need an integer chat_id and non-empty text."})
-        if utf16_len(preview_text("0" * 16, chat_id, text)) > PREVIEW_LIMIT_UTF16:
+        off = sending_off()
+        if off:
+            return off
+        args = args if isinstance(args, dict) else {}
+        chat_id, text, reply_raw = args.get("chat_id"), args.get("text"), args.get("reply_to")
+        reply_to = _message_id(reply_raw)
+        if (type(chat_id) is not int or not isinstance(text, str) or not text.strip()  # noqa: E721
+                or (reply_raw is not None and reply_to is None)):
+            return json.dumps({"status": "invalid_arguments",
+                               "hint": "Need an integer chat_id, non-empty text, and reply_to (optional) "
+                                       "as a message id from max_history."})
+        if preview.utf16_len(text) > preview.LIMIT_UTF16:
             return json.dumps({"status": "too_long", "hint": "Split the message into shorter parts."})
-        draft = drafts.create(current["session_key"], chat_id, text)
-        preview = preview_text(draft.draft_id, chat_id, text)
-        result = post_message(preview)
-        log("preview_posted", draft=draft.draft_id[:6], result_type=type(result).__name__,
-            ok=getattr(result, "ok", None) if not isinstance(result, dict) else result.get("ok"),
-            delivered=getattr(result, "delivered", None) if not isinstance(result, dict) else result.get("delivered"),
-            error=getattr(result, "error", None) if not isinstance(result, dict) else result.get("error"),
-            preview_utf16=utf16_len(preview))
-        if not _ok(result):
-            drafts.drop(draft.draft_id)
+        session_key = current["session_key"]
+        request = {"session_key": session_key, "chat_id": chat_id, "text": text}
+        if reply_to is not None:
+            request["reply_to"] = reply_to
+        drafts.drop_session(session_key)  # the sidecar replaces them too, whatever comes next
+        prepared = ask_sidecar("prepare", request)
+        if prepared.get("status") != "draft_ready":
+            return json.dumps(prepared, ensure_ascii=False)
+        draft_id = prepared["draft_id"]
+
+        def cancel(reason):
+            ask_sidecar("cancel", {"session_key": session_key, "draft_id": draft_id, "reason": reason})
+
+        shown = preview.preview(prepared, text)
+        if preview.utf16_len(shown) > preview.LIMIT_UTF16:
+            cancel("too_long")
+            return json.dumps({"status": "too_long", "hint": "Split the message into shorter parts."})
+        result = post_message(shown)
+        delivered = _ok(result)
+        log("preview_posted", draft=draft_id[:6], delivered=delivered, preview_utf16=preview.utf16_len(shown))
+        if not delivered:
+            cancel("preview_failed")
             return json.dumps({"status": "preview_failed",
                                "hint": "The preview did not reach the chat, so there is nothing to confirm."})
-        return json.dumps({"status": "draft_ready", "draft_id": draft.draft_id,
+        drafts.create(session_key, draft_id, chat_id, prepared["chat"].get("title"), len(text))
+        return json.dumps({"status": "draft_ready", "draft_id": draft_id,
                            "next": "Call max_send_confirm with this draft_id; a human confirms it there."})
 
     def send_confirm(args: dict, **kwargs) -> str:
         current, refusal = refused("max_send_confirm")
         if refusal:
             return refusal
-        if not get_config("send_enabled", default=False):
-            return json.dumps({"status": "send_disabled",
-                               "hint": "Sending is off (`send_enabled: false` in plugin settings)."})
-        draft_id = args.get("draft_id")
+        off = sending_off()
+        if off:
+            return off
+        draft_id = args.get("draft_id") if isinstance(args, dict) else None
         draft = drafts.consume_approved(draft_id, current["session_key"]) if isinstance(draft_id, str) else None
         log("confirm_handler", draft=str(draft_id)[:6], evidence=draft is not None)
         if draft is None:
             return json.dumps({"status": "not_confirmed",
                                "hint": "No human confirmation for this draft. Create a new draft."})
-        return json.dumps({"status": "probe_confirmed", "sent": False,
-                           "hint": "Confirmed by a human. This probe build does not send to MAX."})
+        result = ask_sidecar("send", {"session_key": current["session_key"], "draft_id": draft_id})
+        if result.get("status") in ("sidecar_timeout", "sidecar_lost"):
+            result["hint"] = SEND_LOST
+        log("send_result", draft=draft_id[:6], status=result.get("status"))
+        return json.dumps(result, ensure_ascii=False)
 
     handlers = {name: read_tool_for(name) for name in READ_TOOLS}
+    handlers["max_status"] = status  # the sidecar `status`, or `outcome` of one draft
     handlers["max_send_draft"] = send_draft
     handlers["max_send_confirm"] = send_confirm
     return handlers

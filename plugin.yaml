@@ -1,5 +1,5 @@
 name: max-messenger
-version: 0.2.0
+version: 0.5.2
 manifest_version: 2
 api_version: 1
 label: "MAX Messenger (unofficial, personal account)"
@@ -40,7 +40,7 @@ config_schema:
   gateway_actor_ids:
     type: list
     default: []
-    description: "Telegram user ids allowed to use the max_* tools in the gateway. Empty means nobody."
+    description: "Telegram user ids allowed to use the max_* tools in the gateway, as a list. Empty means nobody."
   gateway_dm_only:
     type: bool
     default: true
@@ -48,8 +48,8 @@ config_schema:
   allow_local_sessions:
     type: bool
     default: false
-    description: "Allow reading from CLI, TUI and Desktop sessions. Sending is Telegram-only in v1."
+    description: "Allow reading from CLI, TUI, Desktop and ACP sessions (never kanban, cron or `hermes -z`). Sending is Telegram-only in v1."
   bridge:
     type: dict
-    default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: []}
-    description: "Mirror incoming MAX messages into one Telegram topic; a reply there by an allowed user goes back to MAX."
+    default: {enabled: false, chat_id: "", thread_id: "", allowed_user_ids: [], moderator_ids: [], group_ids: [], contact_phone: false, voice_summary: {enabled: false, min_seconds: 60, hermes: ""}}
+    description: "Mirror incoming MAX messages into Telegram. A negative chat_id with thread_id: one topic of a group. A positive chat_id (a person's direct chat with the bot, Threaded Mode) and no thread_id: one topic per MAX chat, and anything the person writes in a topic goes to that MAX chat (text, photo, file, voice), never to the model. Group layout: voice messages come as voice messages; a reply there by an allowed user goes back to MAX. '!скрыть' / '!вернуть' as a reply (allowed_user_ids and moderator_ids) hides a sender from the topic or shows them again. contact_phone: true shows phone numbers of shared contacts. voice_summary.enabled: true adds two lines about a voice message of min_seconds or more to its caption, in either layout (Hermes speech-to-text and the model of auxiliary.max_voice_summary; the voice goes to those providers). Turning it on does not post the archive."

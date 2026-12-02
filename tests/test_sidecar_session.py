@@ -1,0 +1,207 @@
+"""Requirements for the MAX connection held by the sidecar (plan step 4).
+
+What a user relies on:
+- the sidecar only ever restores the session made by `hermes max-messenger login` in a terminal;
+  with no session, a revoked one or another account it stops at `auth_required` and does not
+  knock on MAX again and again (each attempt is a chance for MAX to flag the number);
+- a dropped connection comes back on its own with growing pauses, up to a ceiling, then stays
+  `disconnected` until a person asks to reconnect;
+- every new connection is a new generation, and a late "connection lost" from an old one does not
+  tear down the current one.
+
+MAX itself is replaced by a fake adapter with the contract of `sidecar/max_adapter.py`.
+"""
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+
+from _helpers import sidecar_module
+
+session = sidecar_module("session")
+contract = sidecar_module("contract")
+
+ACCOUNT = 1001
+OTHER = 2002
+
+
+class FakeMax:
+    """MAX as the sidecar sees it: each connect attempt takes the next scripted outcome."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.adapters = []
+
+    @property
+    def connects(self):
+        return sum(a.connect_calls for a in self.adapters)
+
+    def factory(self, *, on_message, on_disconnect):
+        adapter = FakeAdapter(self, on_message, on_disconnect)
+        self.adapters.append(adapter)
+        return adapter
+
+
+class FakeAdapter:
+    def __init__(self, server, on_message, on_disconnect):
+        self.server, self.on_message, self.on_disconnect = server, on_message, on_disconnect
+        self.connect_calls = 0
+        self.closed = False
+        self.account = None
+
+    async def connect(self):
+        self.connect_calls += 1
+        outcome = self.server.outcomes.pop(0) if self.server.outcomes else "ok"
+        if outcome == "auth":
+            raise contract.AuthRequired()
+        if outcome == "network":
+            raise ConnectionError("network is unreachable")
+        self.account = OTHER if outcome == "other_account" else ACCOUNT
+
+    def me(self):
+        return {"id": self.account, "name": "Test Account"}
+
+    async def close(self):
+        self.closed = True
+
+    async def drop(self):
+        """The server closed the socket: the adapter reports it the way the contract says."""
+        await self.on_disconnect()
+
+
+class SessionTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.session_file = Path(self.tmp.name) / "session.db"
+        self.session_file.write_bytes(b"saved session")
+        self.delays = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def _sleep(self, seconds):
+        self.delays.append(seconds)
+
+    def conn(self, server, **kwargs):
+        options = {"base_delay": 1.0, "max_delay": 4.0, "max_attempts": 5, **kwargs}
+        return session.Connection(server.factory, session_file=self.session_file,
+                                  expected_account_id=ACCOUNT, sleep=self._sleep, **options)
+
+    async def test_a_saved_session_of_the_expected_account_becomes_ready(self):
+        server = FakeMax("ok")
+        c = self.conn(server)
+        await c.start()
+        status = c.status()
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(status["generation"], 1)
+        self.assertEqual(status["account_id"], ACCOUNT)
+        self.assertEqual(server.connects, 1)
+
+    async def test_without_a_session_file_it_never_contacts_max(self):
+        self.session_file.unlink()
+        server = FakeMax()
+        c = self.conn(server)
+        await c.start()
+        self.assertEqual(c.status()["state"], "auth_required")
+        self.assertEqual(server.adapters, [], "no adapter, no network")
+
+    async def test_a_revoked_session_stops_at_auth_required_after_one_attempt(self):
+        server = FakeMax("auth", "ok")
+        c = self.conn(server)
+        await c.start()
+        self.assertEqual(c.status()["state"], "auth_required")
+        self.assertEqual(server.connects, 1)
+        self.assertEqual(self.delays, [])
+
+    async def test_another_account_is_auth_required_and_its_connection_is_closed(self):
+        server = FakeMax("other_account")
+        c = self.conn(server)
+        await c.start()
+        self.assertEqual(c.status()["state"], "auth_required")
+        self.assertTrue(server.adapters[0].closed)
+        self.assertEqual(server.connects, 1)
+
+    async def test_a_dropped_connection_comes_back_with_growing_pauses(self):
+        server = FakeMax("ok", "network", "network", "ok")
+        c = self.conn(server)
+        await c.start()
+        await server.adapters[0].drop()
+        self.assertEqual(c.status()["state"], "ready")
+        self.assertEqual(c.status()["generation"], 2)
+        self.assertEqual(self.delays, [1.0, 2.0, 4.0])
+        self.assertTrue(server.adapters[0].closed, "the old connection is closed before a new one")
+
+    async def test_every_new_connection_tells_the_bridge_to_catch_up_and_a_refused_one_does_not(self):
+        # The bridge posts what came while the sidecar was not connected (plan step 9).
+        server = FakeMax("ok", "network", "ok")
+        ready = []
+
+        async def on_ready():
+            ready.append(c.status()["generation"])
+
+        c = self.conn(server, on_ready=on_ready)
+        await c.start()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(ready, [1])
+        await server.adapters[0].drop()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(ready, [1, 2])
+        refused = self.conn(FakeMax("auth"), on_ready=on_ready)
+        await refused.start()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(ready, [1, 2])
+
+    async def test_after_the_ceiling_it_stays_disconnected_until_asked(self):
+        server = FakeMax("ok", *["network"] * 5)
+        c = self.conn(server)
+        await c.start()
+        await server.adapters[0].drop()
+        self.assertEqual(c.status()["state"], "disconnected")
+        self.assertEqual(self.delays, [1.0, 2.0, 4.0, 4.0, 4.0], "pauses grow and stop at the ceiling")
+        self.assertEqual(server.connects, 1 + 5)
+
+        await c.reconnect()  # `hermes max-messenger reconnect`
+        self.assertEqual(c.status()["state"], "ready")
+        self.assertEqual(c.status()["generation"], 2)
+
+    async def test_a_session_revoked_while_reconnecting_stops_the_loop(self):
+        server = FakeMax("ok", "network", "auth", "ok")
+        c = self.conn(server)
+        await c.start()
+        await server.adapters[0].drop()
+        self.assertEqual(c.status()["state"], "auth_required")
+        self.assertEqual(server.connects, 3)
+        self.assertEqual(self.delays, [1.0, 2.0])
+
+    async def test_reconnect_does_not_bypass_auth_required(self):
+        server = FakeMax("auth", "ok")
+        c = self.conn(server)
+        await c.start()
+        await c.reconnect()
+        self.assertEqual(c.status()["state"], "auth_required")
+        self.assertEqual(server.connects, 1, "only `login` in a terminal can fix auth_required")
+
+    async def test_a_late_disconnect_of_an_old_connection_is_ignored(self):
+        server = FakeMax("ok", "ok")
+        c = self.conn(server)
+        await c.start()
+        old = server.adapters[0]
+        await old.drop()
+        self.assertEqual(c.status()["generation"], 2)
+        await old.drop()  # the old socket reports its end once more
+        self.assertEqual(c.status()["state"], "ready")
+        self.assertEqual(c.status()["generation"], 2)
+        self.assertEqual(server.connects, 2)
+
+    async def test_status_carries_no_secrets_or_names(self):
+        server = FakeMax("ok")
+        c = self.conn(server)
+        await c.start()
+        self.assertLessEqual(set(c.status()), {"state", "generation", "account_id", "since"})
+
+
+if __name__ == "__main__":
+    unittest.main()

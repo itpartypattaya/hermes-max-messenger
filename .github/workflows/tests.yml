@@ -24,7 +24,38 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Tests (stdlib unittest, no network)
         run: python -m unittest discover -s tests -v
+      - name: Setup from the lock file (PyPI, hashes), imports, and a wrong hash refused
+        run: python .github/scripts/setup_check.py "$(mktemp -d)"
+
+  repo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: No binaries or bytecode in the tree
         run: |
           bad=$(git ls-files | grep -E '\.(pyc|so|dylib|dll|exe|whl)$' || true)
           if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
+      - name: No data of the pilot install in the tree
+        # The list itself is private: one string per line in the PILOT_DENYLIST secret, matched as
+        # whole words, case-insensitive. Only file names are printed, never the matching lines.
+        env:
+          DENYLIST: ${{ secrets.PILOT_DENYLIST }}
+        run: |
+          if [ -z "$DENYLIST" ]; then
+            echo "::error::The PILOT_DENYLIST secret is not set, so this check cannot run."
+            exit 1
+          fi
+          list="$RUNNER_TEMP/denylist"
+          printf '%s\n' "$DENYLIST" | sed -e 's/\r$//' -e '/^[[:space:]]*$/d' > "$list"
+          if git grep -l -I -i -w -F -f "$list" -- .; then
+            echo "::error::The files above contain strings from PILOT_DENYLIST."
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.8"
+      - name: The lock file is what its own header command produces
+        run: |
+          uv pip compile sidecar/requirements.in --universal --generate-hashes --python-version 3.11 \
+            --no-config --exclude-newer 2026-11-28 -o sidecar/requirements.lock -q
+          git diff --exit-code sidecar/requirements.lock

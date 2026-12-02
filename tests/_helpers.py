@@ -3,12 +3,30 @@
 The repo root is the plugin directory (its name has a hyphen), so it is loaded under a
 package name of our choosing, the way Hermes loads native plugins under a namespace.
 """
+import importlib
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG = "max_messenger_plugin_under_test"
+# The sidecar needs unix sockets and flock; the plugin declares `platforms: [linux, macos]`.
+POSIX = os.name == "posix"
+
+
+def sidecar_module(name):
+    """A module of the sidecar package, imported the way the sidecar runs (`python -m sidecar.main`
+    from the plugin directory)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    return importlib.import_module(f"sidecar.{name}")
+
+
+def plugin_module(name):
+    """A module of the plugin package as Hermes loads it."""
+    plugin = load_plugin()
+    return importlib.import_module(f"{plugin.__name__}.max_messenger.{name}")
 
 
 def load_plugin():
@@ -47,6 +65,18 @@ class FakeCtx:
         self.hooks = {}
         self.cli = {}
         self.skills = {}
+        self.idle_tasks = {}
+        self.aux_tasks = {}
+        self.llm = None          # the host's model facade: a test puts a stand-in here
+        self.redact_text = None  # the host's redaction: likewise
+
+    def register_auxiliary_task(self, key, *, display_name, description, defaults=None, inherit_from=None):
+        self.aux_tasks[key] = {"display_name": display_name, "description": description,
+                               "defaults": defaults, "inherit_from": inherit_from}
+
+    def register_idle_task(self, name, fn, *, interval_hours, min_idle_hours=2.0, first_run="defer"):
+        self.idle_tasks[name] = {"fn": fn, "interval_hours": interval_hours,
+                                 "min_idle_hours": min_idle_hours, "first_run": first_run}
 
     def register_tool(self, name, toolset, schema, handler, **kwargs):
         self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler}
