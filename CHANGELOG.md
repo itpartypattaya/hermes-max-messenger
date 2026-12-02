@@ -3,6 +3,37 @@
 0.5.2 is the first tagged release (`v0.5.2`, on `main`). Earlier versions were never tagged; they are
 in the history of `main` (developed on the `sidecar-v1` branch, merged by PR #7).
 
+## 0.6.0 (2026-12-02) — photos and files from MAX as real attachments
+- Bridge, both layouts, off by default: with `bridge.media.enabled: true` a MAX message with one photo
+  or one file lands as a Telegram photo or document (under its own name, with path, control and bidi
+  characters taken out), the who/where line and the text as its caption. `bridge.media.max_mb`: the
+  size limit, 1 to 50 (default 20). A reply to it goes to MAX as a reply to that message.
+- The file link is asked of MAX right before the upload (`get_file_by_id`, a new adapter call
+  `file_url`), never when the message is queued. A link that answers 403/404/410 is asked for once
+  more; for a photo the message is read again (`get_message`).
+- Never downloaded: a file MAX marks `unsafe`, a file over the limit (its size is known in advance).
+  Those, a failed download and an attachment Telegram takes neither as a photo nor as a document go as
+  text saying what it was (name, size) and to open it in MAX. A photo over 10 MB, or refused as a
+  photo, goes as a document. One bad file never holds the queue.
+- Telegram not reached, 5xx or 429: the queue waits, the attachment goes later; a file already
+  downloaded waits in memory (one at a time) and is not asked of MAX again. An upload with no answer in
+  time (`TelegramError.timed_out`, new) may have reached Telegram: nothing more is posted for it and
+  the message counts as handled; a connection timeout counts as not reached. Media turned off while a
+  post waits: it goes with marks, as before.
+- MAX disconnected when a file's turn comes: the file waits up to 10 minutes for MAX (woken by the
+  reconnection), then goes as text. A file name keeps its letters in the upload (not percent codes).
+- Still marks: several photos or files in one message (albums), videos, stickers. Voice messages are
+  unchanged.
+- `media.fetch` holds a file once in memory (a growing `bytearray`, not chunks plus a joined copy).
+- Privacy, documented in the README: files of other people land in the cloud of Telegram (in the group
+  layout, before every member), and the Telegram adapter of Hermes caches an attachment that is
+  replied to on the server's disk before the plugin's hook runs. The model never sees bridge topics.
+- Spike on a live install (02.12.2026, `spike/media_check.py`, metadata only): photo links (`i.oneme.ru`)
+  give the original as WebP without cookies or redirects and live about a day from when the message is
+  read, also for old messages; file links (`fd.oneme.ru`) live 24 h, a forwarded file is reached with
+  the ids of the outer message. No video, album or unsafe file was in the history, so those stay
+  unchecked live.
+
 ## 0.5.2 (2026-12-02) — a pinned card of the person in each dialog topic
 - Direct-chat layout: right after the first post of a dialog topic the bridge posts a card and pins it
   without a notification: `📇` the person's full names (first and last name; a second, different name

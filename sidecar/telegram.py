@@ -1,16 +1,22 @@
 """Telegram Bot API for the bridge. Thin on purpose: the HTTP part is checked live, not in unit tests.
 
-Text goes as JSON; a voice message (OGG/Opus from MAX) as multipart `sendVoice`, plain caption.
+Text goes as JSON; a voice message (OGG/Opus from MAX) as multipart `sendVoice`, a photo or a file
+(0.6.0) as multipart `sendPhoto` / `sendDocument`, all with a plain caption.
 
 The token is part of every request URL, so nothing here logs a URL or the text of an exception:
-`TelegramError` carries only the HTTP code and the pause Telegram asked for. aiohttp comes with the
-sidecar venv (a PyMax dependency) and is imported only when a client is made.
+`TelegramError` carries only the HTTP code and the pause Telegram asked for, or that no answer came in
+time (`timed_out`: the post may be there). aiohttp comes with the sidecar venv (a PyMax dependency) and
+is imported only when a client is made.
 """
+import asyncio
+
 from .contract import TelegramError
+from .media import photo_name
 
 API = "https://api.telegram.org"
 VOICE_TIMEOUT = 60.0  # an upload of a few MB; text calls keep the short timeout
 FILE_TIMEOUT = 60.0   # a download of a file a person sent, up to 20 MB
+UPLOAD_TIMEOUT = 120.0  # an upload of a photo or a file from MAX, up to 50 MB
 
 
 def message_payload(chat_id: int, text: str, thread_id=None, reply_to=None) -> dict:
@@ -37,6 +43,15 @@ def voice_fields(chat_id: int, caption: str, thread_id=None, duration=None) -> d
         fields["message_thread_id"] = str(thread_id)
     if duration is not None:
         fields["duration"] = str(duration)
+    return fields
+
+
+def upload_fields(chat_id: int, caption: str, thread_id=None) -> dict:
+    """`sendPhoto` / `sendDocument` form fields besides the file: plain caption, into the topic when
+    there is one."""
+    fields = {"chat_id": str(chat_id), "caption": caption}
+    if thread_id is not None:
+        fields["message_thread_id"] = str(thread_id)
     return fields
 
 
@@ -74,7 +89,11 @@ class Telegram:
                     data = await resp.json(content_type=None)
                 except ValueError:
                     data = None
-        except Exception:  # network, timeout, TLS: Telegram was not reached
+        except aiohttp.ConnectionTimeoutError:  # a TimeoutError too, but no connection: nothing went out
+            raise TelegramError(None) from None
+        except asyncio.TimeoutError:  # the request went out and no answer came: the post may be there
+            raise TelegramError(None, timed_out=True) from None
+        except Exception:  # network, TLS: Telegram was not reached
             raise TelegramError(None) from None
         if status != 200 or not isinstance(data, dict) or data.get("ok") is not True:
             raise error_from(status, data)
@@ -98,6 +117,26 @@ class Telegram:
         if type(message_id) is not int:  # noqa: E721
             raise TelegramError(200)
         return message_id
+
+    async def _upload(self, method: str, field: str, data, filename: str, fields: dict) -> int:
+        import aiohttp
+        form = aiohttp.FormData(quote_fields=False)  # else a file name goes as percent codes (%D0%A0…)
+        for name, value in fields.items():
+            form.add_field(name, value)
+        form.add_field(field, data, filename=filename, content_type="application/octet-stream")
+        result = await self._call(method, form=form, timeout=UPLOAD_TIMEOUT)
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if type(message_id) is not int:  # noqa: E721
+            raise TelegramError(200)
+        return message_id
+
+    async def send_photo(self, chat_id: int, photo, caption: str, thread_id=None) -> int:
+        return await self._upload("sendPhoto", "photo", photo, photo_name(photo),
+                                  upload_fields(chat_id, caption, thread_id))
+
+    async def send_document(self, chat_id: int, document, filename: str, caption: str, thread_id=None) -> int:
+        return await self._upload("sendDocument", "document", document, filename,
+                                  upload_fields(chat_id, caption, thread_id))
 
     async def create_forum_topic(self, chat_id: int, name: str) -> int:
         """A new topic in a direct chat with the bot (Threaded Mode) or a forum: its thread id."""

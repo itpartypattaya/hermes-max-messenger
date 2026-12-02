@@ -19,10 +19,11 @@ class NotUploaded(Exception):
 
 class TelegramError(Exception):
     """Telegram did not take a post. `status`: the HTTP code, None when Telegram was not reached;
-    `retry_after`: the pause in seconds Telegram asked for (429).
+    `retry_after`: the pause in seconds Telegram asked for (429); `timed_out`: no answer in time, so the
+    request may have reached Telegram and the post may be there (0.6.0).
 
     The message is only the code: the request URL holds the bot token."""
 
-    def __init__(self, status, retry_after=None):
+    def __init__(self, status, retry_after=None, timed_out=False):
         super().__init__(f"telegram {status}")
-        self.status, self.retry_after = status, retry_after
+        self.status, self.retry_after, self.timed_out = status, retry_after, timed_out
