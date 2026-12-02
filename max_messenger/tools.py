@@ -6,21 +6,27 @@ Sending is two tools and a human in between:
   the preview in this chat; a preview that is too long or did not arrive cancels the draft;
 - `max_send_confirm`: the hook asks a human (see `hooks.py`); the handler sends only with that
   human's "yes" to this very draft, once.
+
+`max_download` (0.7.0) is a read: the sidecar writes the attachment to a file and answers with its path. It
+gets a longer deadline than the other reads: a 20 MB file takes longer than a page of history.
 """
 import json
 from pathlib import Path
 from typing import Callable
 
+from ..sidecar import download
 from . import client, gate, preview
 from .drafts import Drafts
 
+CALL_TIMEOUT = 10.0  # the sidecar gives MAX 8 s per operation
+DOWNLOAD_TIMEOUT = download.WORST + 5  # a download the sidecar finishes in its own limits is never "lost"
 # tool → (sidecar operation, the arguments it may pass on)
 READ_TOOLS = {
     "max_me": ("me", ()),
     "max_chats": ("chats", ("before_ms",)),
     "max_history": ("history", ("chat_id", "before_ms")),
+    "max_download": ("download", ("chat_id", "message_id", "index")),
 }
-CALL_TIMEOUT = 10.0  # the sidecar gives MAX 8 s per operation
 ENVELOPE = ("proto", "id")
 SEND_LOST = ("The answer of the sidecar to this send was lost: the message may or may not have "
              "reached MAX. Do not send it again; check it with max_status (draft_id) or max_history.")
@@ -60,7 +66,7 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         setup = client.setup_state(data_dir)
         if setup["status"] != "ok":
             return setup
-        resp = call(data_dir, op, args, CALL_TIMEOUT)
+        resp = call(data_dir, op, args, DOWNLOAD_TIMEOUT if op == "download" else CALL_TIMEOUT)
         return {k: v for k, v in resp.items() if k not in ENVELOPE}
 
     def refused(tool: str):

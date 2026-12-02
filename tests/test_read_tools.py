@@ -87,6 +87,27 @@ class ReadToolsTest(unittest.TestCase):
             self.assertEqual(json.loads(h[name]({"chat_id": 7}))["status"], "refused", name)
         self.assertEqual(self.sidecar.calls, [])
 
+    def test_max_download_asks_download_with_known_arguments_only(self):
+        self.handlers()["max_download"]({"chat_id": 7, "message_id": 77, "index": 1, "path": "/etc/passwd",
+                                         "url": "https://evil.example", "limit": 10**12})
+        self.assertEqual([(op, args) for op, args, _ in self.sidecar.calls],
+                         [("download", {"chat_id": 7, "message_id": 77, "index": 1})])
+
+    def test_a_download_is_waited_for_longer_than_the_sidecar_works_on_it_but_not_forever(self):
+        # 0.7.0: a CV of 20 MB takes longer than a read; a download the sidecar finishes within its own
+        # limits must not be reported to the agent as lost. A hung sidecar still must not hang the agent.
+        download = sys.modules[f"{plugin.__name__}.sidecar.download"]
+        self.handlers()["max_download"]({"chat_id": 7, "message_id": 77, "index": 0})
+        (_, _, timeout), = self.sidecar.calls
+        self.assertGreater(timeout, download.WORST)
+        self.assertLessEqual(timeout, 90)
+
+    def test_a_refused_context_never_downloads(self):
+        self.facts = {**ALLOWED, "actor_id": "13"}
+        answer = json.loads(self.handlers()["max_download"]({"chat_id": 7, "message_id": 77, "index": 0}))
+        self.assertEqual(answer["status"], "refused")
+        self.assertEqual(self.sidecar.calls, [])
+
     def test_without_setup_the_sidecar_is_not_asked(self):
         (self.data_dir / client.SETUP_FILE).unlink()
         answer = json.loads(self.handlers()["max_history"]({"chat_id": 7}))

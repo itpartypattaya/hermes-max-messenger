@@ -25,11 +25,13 @@ hooks = sys.modules[f"{plugin.__name__}.max_messenger.hooks"]
 cli = sys.modules[f"{plugin.__name__}.max_messenger.cli"]
 Drafts = sys.modules[f"{plugin.__name__}.max_messenger.drafts"].Drafts
 
-ALL_TOOLS = ["max_me", "max_chats", "max_history", "max_send_draft", "max_send_confirm", "max_status"]
+ALL_TOOLS = ["max_me", "max_chats", "max_history", "max_download", "max_send_draft", "max_send_confirm",
+             "max_status"]
 ARGS = {
     "max_me": {},
     "max_chats": {},
     "max_history": {"chat_id": 1},
+    "max_download": {"chat_id": 1, "message_id": 1, "index": 0},
     "max_send_draft": {"chat_id": 1, "text": "hi"},
     "max_send_confirm": {"draft_id": "d"},
     "max_status": {},

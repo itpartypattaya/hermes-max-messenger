@@ -6,6 +6,7 @@ The data dir is the plugin's (`<hermes home>/plugin-data/max-messenger/`):
   is refused;
 - `journal.jsonl`: the send journal (`send.py`); `bridge.db` (+ `-wal`, `-shm`): what the bridge
   posted (`links.py`); `voice-tmp/`: one folder per running voice summary (`voice_summary.py`);
+  `downloads/`: attachments the agent downloaded, kept a day (`download.py`, 0.7.0);
   `sidecar.sock`, `sidecar.lock`.
 Everything is the owner's only: the dir 0700, files 0600 (PyMax does not set modes itself).
 Exit codes: 0 stopped or already running, 75 lock timeout (systemd retries), 1 other failure.
@@ -18,7 +19,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import bridge, journal, lifecycle, links, log, protocol, read, send, session
+from . import bridge, download, journal, lifecycle, links, log, protocol, read, send, session
 
 logger = logging.getLogger("max_messenger.sidecar.main")
 
@@ -93,6 +94,7 @@ def make_dispatcher(data_dir: Path):
 
     reader = read.Reader(conn)
     sender = send.Sender(conn, sends)
+    downloader = download.Downloader(conn, data_dir / "downloads")
 
     async def close():
         for task in list(background):
@@ -102,7 +104,7 @@ def make_dispatcher(data_dir: Path):
 
     spawn(conn.start())
     return protocol.Dispatcher({"status": status, "reconnect": reconnect, "me": reader.me,
-                                "chats": reader.chats, "history": reader.history,
+                                "chats": reader.chats, "history": reader.history, "download": downloader.download,
                                 "prepare": sender.prepare, "send": sender.send, "cancel": sender.cancel,
                                 "outcome": sender.outcome, "bridge_configure": incoming.configure,
                                 "bridge_configure_dm": incoming.configure_dm, "bridge_say": incoming.say,

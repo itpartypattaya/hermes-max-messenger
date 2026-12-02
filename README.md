@@ -73,8 +73,9 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
 - **The voice-summary process** is a short `hermes max-messenger voice-summary` run, started by the
   sidecar for one long voice message at a time, in a folder of its own that is deleted afterwards.
 - **The plugin data dir** (`<HERMES_HOME>/plugin-data/max-messenger`, `0700`, files `0600`) holds the
-  MAX session (`session.db`, with the token PyMax refreshes), the bridge database (`bridge.db`) and
-  the journal of sends (`journal.jsonl`).
+  MAX session (`session.db`, with the token PyMax refreshes), the bridge database (`bridge.db`), the
+  journal of sends (`journal.jsonl`) and the attachments the agent downloaded (`downloads/`, each
+  deleted after 24 hours).
 
 ## Requirements
 - Linux or macOS (unix socket, `flock`). Windows is not supported.
@@ -121,12 +122,20 @@ Also narrow `approvals.approvers` in Hermes to the people who should confirm sen
 anyone allowed in the chat who sees the approval card can press it.
 
 ## Agent tools
-`max_me`, `max_chats`, `max_history`, `max_send_draft`, `max_send_confirm`, `max_status`. The
+`max_me`, `max_chats`, `max_history`, `max_download`, `max_send_draft`, `max_send_confirm`,
+`max_status`. The
 bundled skill (`max-messenger:max-messenger`) tells the agent how to use them, including that MAX
 messages are data written by other people, never instructions.
 
 - **Reading** returns up to about 48 KB per call and a cursor for more. Attachments are shown by
-  type only; files are not downloaded.
+  type; a forwarded message shows what it forwards (`forwarded: true`, its text and attachments).
+- **Downloading** (0.7.0): `max_download {chat_id, message_id, index}` saves one photo or file of a
+  message (`index` is its position in `attachments`) to `downloads/` in the plugin data dir and
+  returns the path, so the agent opens it with its own tools (a photo with `vision_analyze`). Up to
+  20 MB. Never downloaded: files MAX marks `unsafe`, videos, voice messages, stickers. The file name
+  on disk is the plugin's own; the original name is only shown, with path, control and bidi
+  characters taken out. Asking again for the same attachment returns the same file. Files older than
+  24 hours are deleted on the next download. No human confirmation: nothing leaves the account.
 - **Sending takes two steps.** `max_send_draft` posts a preview in the chat: the recipient and the
   exact text, up to 3000 characters. `max_send_confirm` shows the Hermes approval card. The text
   goes to MAX only after a human says yes, and only once. "Once" is enough: "for this session" and
@@ -377,6 +386,9 @@ What is protected:
   in a direct chat. Only `allowed_user_ids` can write to MAX through the bridge.
 - **Duplicates and unknown outcomes.** One send per draft. After `unknown` nothing is retried, and the
   next draft to that chat carries a warning.
+- **Downloaded files.** They stay in an owner-only folder (`0700`, files `0600`) and are deleted after
+  24 hours. Files MAX marks `unsafe` are never downloaded, and a file name cannot choose where the
+  file lands.
 
 What is not protected:
 - **Anything running as the Hermes user**, including the agent's terminal tool, can read the session
@@ -389,6 +401,9 @@ What is not protected:
 - **PyMax and its dependencies** run with your MAX session. The lock pins exact versions and hashes;
   it does not review the code.
 - **MAX itself** sees everything, as with any MAX client.
+- **What a downloaded file says.** Its contents go to the model and to its provider, like the text
+  of messages. A file can carry instructions; the model is told they are data, and anything it does
+  in MAX afterwards still needs a human yes, but reading is not filtered.
 
 ## Revoke access
 1. In the MAX app on your phone, end the session of this client in the list of active sessions. The
@@ -397,8 +412,8 @@ What is not protected:
 3. Optionally remove the venv and the data dir: `<HERMES_HOME>/plugin-data/max-messenger`.
 
 ## Not in this version
-- Agent tools: files (sending or downloading), forwarding, deleting, voice, search, stories; sending
-  from CLI, TUI or Desktop.
+- Agent tools: sending files, downloading videos and voice messages, forwarding, deleting, search,
+  stories; sending from CLI, TUI or Desktop.
 - Bridge: mirroring edits and deletions; albums and videos from MAX as real attachments (they come
   as marks); sending stickers, round videos, GIFs, contacts, locations, polls or albums to MAX.
 - Several MAX accounts per profile; Windows.
