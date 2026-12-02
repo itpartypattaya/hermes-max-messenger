@@ -26,6 +26,11 @@
   message again right before going and refuses it if it changed or was deleted after the preview
   (`source_changed`); a deleted message gives no draft. `max_status` no longer reads the bridge's
   records. The draft tools pass `warning` to the agent too. README states 0.8.0.
+- A voice message from a topic is re-encoded before PyMax to Ogg Opus, mono, 48 kHz, 32 kbit/s: MAX
+  refused Telegram's voice notes as they are and took exactly this form (PyMax #103, a live report on
+  2.4.1; owner's decision 03.12.2026: re-encode first, then one live test). ffmpeg works through stdin
+  and stdout, nothing on disk, 30 s at most; the length is read from what is sent. Without ffmpeg, or
+  when it fails, the voice goes as it came, as before. Not checked live yet.
 - Upgrading: restart the sidecar after updating the plugin (`hermes max-messenger stop` / `start`, or
   `systemctl --user restart max-messenger`); an older sidecar does not know the new operations.
 - Not checked live yet: deleting for everyone and its time limit in MAX, the shape of a forwarded copy
