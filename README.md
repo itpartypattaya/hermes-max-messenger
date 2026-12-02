@@ -171,8 +171,9 @@ messages are data written by other people, never instructions.
   link, the site it leads to (a punycode host decoded and flagged) and "seen by the account's
   contacts, 48 hours". `max_send_confirm` asks for the yes; the picture is checked against its sum,
   published once and read back: the story must carry exactly that link (or none). Only https links
-  with a host and no login. Needs `stories_enabled: true` on top of `send_enabled: true`, and ffmpeg
-  on the machine. Pictures only; a story is removed in the MAX app.
+  with a host and no login; a look-alike host in Unicode is flagged too. Only in a direct chat with the
+  bot. Needs `stories_enabled: true` on top of `send_enabled: true`, and ffmpeg on the machine. Pictures
+  only; a story is removed in the MAX app.
 - Agent sends work only from Telegram through the gateway in this version.
 
 ## The bridge

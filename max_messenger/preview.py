@@ -76,6 +76,9 @@ def story_caption(draft: dict) -> str:
     (a punycode host decoded and flagged), who sees it and for how long."""
     lines = [f"MAX · сторис, черновик {short_number(draft['draft_id'])}",
              "Картинка сторис — эта: ровно она и выйдет."]
+    if draft.get("warning") == "recent_uncertain_send":
+        lines.append("⚠️ За последние сутки была публикация сторис с неясным исходом — проверьте сторис в MAX, "
+                     "прежде чем подтверждать.")
     link = draft.get("link")
     if link:
         lines.append(f"Ссылка: {visible(link['url'])}")
@@ -93,8 +96,9 @@ def story_caption(draft: dict) -> str:
 def card(draft_id: str, title, length: int, kind: str = "send") -> str:
     """The summary on the approval card: one line, at most 400 characters."""
     name = visible(title) if title else "без названия"
-    if len(name) > CARD_NAME_CHARS:
-        name = name[:CARD_NAME_CHARS - 1] + "…"
+    if len(name) > CARD_NAME_CHARS:  # a site keeps its end: "hh.ru.<…>.evil.com" must show "evil.com"
+        name = ("…" + name[-(CARD_NAME_CHARS - 1):] if kind == "story"
+                else name[:CARD_NAME_CHARS - 1] + "…")
     if kind == "story":
         return (f"MAX: опубликовать сторис (черновик {short_number(draft_id)}) → {name}. Видят контакты, 48 ч. "
                 f"Картинка — сообщением выше.")

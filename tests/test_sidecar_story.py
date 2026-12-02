@@ -154,6 +154,24 @@ class PrepareStoryTest(StoryBase):
         self.assertEqual(answer["link"]["host_shown"], "яндекс.рф")
         self.assertIs(answer["link"]["punycode"], True)
 
+    def test_a_look_alike_host_in_unicode_is_flagged_too_and_hidden_characters_are_refused(self):
+        # review: "https://аpple.com" (a Cyrillic "а") must be flagged like its xn-- form
+        answer = self.prepare(link="https://\u0430pple.com/x")
+        self.assertIs(answer["link"]["punycode"], True)
+        self.assertEqual(answer["link"]["host"], "xn--pple-43d.com")
+        self.assertEqual(answer["link"]["host_shown"], "\u0430pple.com")
+        for bad in ("https://%65vil.example/x", "https://evil.com\\hh.ru/", "https://hh.ru\u200b.evil.com/", "https://hh.ru/a\u200bb",
+                    "https://hh.ru/\u202ex"):
+            with self.subTest(link=bad):
+                self.assertEqual(self.prepare(link=bad)["status"], "invalid_link")
+
+    def test_a_publish_of_unknown_outcome_warns_the_next_story(self):
+        # review: a story that may be live must not be published again unseen
+        self.max.story_error = asyncio.TimeoutError()
+        self.send(self.prepare()["draft_id"])
+        self.max.story_error = None
+        self.assertEqual(self.prepare()["warning"], "recent_uncertain_send")
+
     def test_not_a_picture_too_big_or_missing_is_a_clear_answer(self):
         text = self.dir / "notes.txt"
         text.write_text("TELEGRAM_BOT_TOKEN=123", encoding="utf-8")
@@ -196,12 +214,36 @@ class PublishStoryTest(StoryBase):
 
     def test_a_picture_changed_after_the_preview_is_not_published(self):
         answer = self.prepare()
+        self.assertEqual(answer["digest"], hashlib.sha256(Path(answer["image"]).read_bytes()).hexdigest())
         image = Path(answer["image"])
         os.chmod(image, 0o600)
         image.write_bytes(b"\xff\xd8\xff\xe0 another picture")
         result = self.send(answer["draft_id"])
-        self.assertEqual(result["status"], "failed_before_send")
+        self.assertEqual((result["status"], result.get("reason")), ("failed_before_send", "file_changed"))
+        self.assertNotIn("refused", result["hint"], "review: not told as a refusal of MAX")
         self.assertEqual(self.max.published, [])
+
+    def test_a_layer_without_a_link_does_not_spoil_the_check(self):
+        real = self.max.send_story
+
+        async def with_a_sticker_layer(data, link=None):
+            found = await real(data, link)
+            found["layers"].append({"type": 1, "coordinates": {}})
+            self.max.stories[found["id"]] = found
+            return found
+
+        self.max.send_story = with_a_sticker_layer
+        self.assertEqual(self.send(self.prepare()["draft_id"])["status"], "sent_verified")
+
+    def test_old_story_pictures_go_at_sidecar_start(self):
+        folder = self.dir / "stories"
+        folder.mkdir()
+        old = folder / "old.jpg"
+        old.write_bytes(b"\xff\xd8\xff")
+        os.utime(old, (1, 1))
+        os.chmod(old, 0o400)
+        story.Stories(folder).clean()
+        self.assertFalse(old.exists())
 
     def test_a_publish_that_may_have_reached_max_is_unknown_and_never_repeated(self):
         self.max.story_error = asyncio.TimeoutError()
@@ -225,8 +267,12 @@ class PublishStoryTest(StoryBase):
         self.assertEqual(self.max.published, [])
 
     def test_the_journal_holds_no_link_or_path(self):
-        self.send(self.prepare()["draft_id"])
+        draft_id = self.prepare()["draft_id"]
+        self.send(draft_id)
         raw = (self.dir / "journal.jsonl").read_text(encoding="utf-8")
+        states = [line for line in raw.splitlines() if draft_id in line]
+        self.assertTrue(any('"started"' in s for s in states) and any('"sent_verified"' in s for s in states),
+                        "the publish itself is in the journal")
         for secret in ("hh.ru", "vacancy", "stories", ".jpg", ".png"):
             self.assertNotIn(secret, raw)
 

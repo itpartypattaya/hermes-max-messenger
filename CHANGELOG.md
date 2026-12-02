@@ -17,6 +17,14 @@
   `stories_enabled` (off) on top of `send_enabled`; turning either off stops a pending story at the
   card. No ffmpeg: `ffmpeg_missing`. The tool waits up to 70 s for the picture and 35 s for the
   publish.
+- After the Fable 5.2 review: a look-alike host typed in Unicode (`аpple.com`) is flagged like its
+  `xn--` form; control, bidi, zero-width and space characters anywhere in the link, and a host of other
+  than letters, digits, dots and dashes (`evil.com\hh.ru`) are refused; stories are drafted only in a
+  direct chat (the picture is shown before any yes); the preview checks the picture against the frozen
+  sum before showing it; a caption over Telegram's 1024 is `too_long` and shows nothing; after a publish
+  of unknown outcome the next story warns; a changed picture is said as such, not as a refusal of MAX;
+  the card keeps the end of a long site name; a layer without a link does not spoil the check;
+  `stories/` is cleaned at sidecar start. Showing the picture waits up to 20 s more.
 - Not in this version: video stories, removing a story by button.
 - Not checked live yet: publishing on a real account (a public action: it needs the owner's yes), the
   shape of a story read back, who exactly sees it (`settings: 1`).

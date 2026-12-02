@@ -93,7 +93,9 @@ def make_dispatcher(data_dir: Path):
         return await status(args)
 
     reader = read.Reader(conn)
-    sender = send.Sender(conn, sends, stories=story.Stories(data_dir / "stories"))
+    stories = story.Stories(data_dir / "stories")
+    stories.clean()  # pictures of other drafts do not outlive a day because nobody drafts again
+    sender = send.Sender(conn, sends, stories=stories)
     downloader = download.Downloader(conn, data_dir / "downloads")
     downloader.clean()  # files of other people do not outlive a day because nobody downloads again
 

@@ -19,6 +19,7 @@ import os
 import secrets
 import shutil
 import time
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -34,7 +35,9 @@ FFMPEG_TIMEOUT = 60.0
 PREPARE_WORST = FFMPEG_TIMEOUT + 5   # reading and copying the picture, then ffmpeg
 PUBLISH_TIMEOUT = 30.0     # the upload of the picture, the story itself, reading it back
 KEEP = 24 * 3600
-FILTER = (f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},"
+# the background is cut to 9:16 first and only then scaled: a picture of 12000x1 never becomes a frame millions
+# of pixels wide on the way (Codex review)
+FILTER = (f"[0:v]crop=w='min(iw,ih*{WIDTH}/{HEIGHT})':h='min(ih,iw*{HEIGHT}/{WIDTH})',scale={WIDTH}:{HEIGHT},"
           f"boxblur=40:2,eq=brightness=-0.3[bg];"
           f"[0:v]scale={WIDTH}:{FREE_FROM}:force_original_aspect_ratio=decrease[fg];"
           f"[bg][fg]overlay=(W-w)/2:({FREE_FROM}-h)/2,format=yuvj420p")
@@ -56,9 +59,13 @@ def _is_image(data: bytes) -> bool:
 
 
 def check_link(link):
-    """`({"url", "host", "host_shown", "punycode"}, None)` for an https link with a host, else `(None, code)`."""
+    """`({"url", "host", "host_shown", "punycode"}, None)` for an https link with a host, else `(None, code)`.
+
+    No control, format (bidi, zero-width) or space characters anywhere; a host of letters, digits, dots and
+    dashes only. `host` is its ASCII (punycode) form, `host_shown` the letters a person reads, and `punycode`
+    says the shown host is not plain Latin, whichever form it came in (a Cyrillic "а" in "аpple.com" too)."""
     if (not isinstance(link, str) or not link or len(link) > LINK_LIMIT
-            or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in link)):
+            or any(unicodedata.category(c)[0] in "CZ" for c in link)):
         return None, "invalid_link"
     try:
         parts = urlsplit(link)
@@ -66,13 +73,14 @@ def check_link(link):
         login = parts.username is not None or parts.password is not None or "@" in parts.netloc
     except ValueError:
         return None, "invalid_link"
-    if parts.scheme != "https" or not host or login:
+    if parts.scheme != "https" or not host or login or not all(c.isalnum() or c in ".-" for c in host):
         return None, "invalid_link"
     try:
-        shown = host.encode("ascii").decode("idna")
-    except (UnicodeError, ValueError):  # a host already in Unicode, or a broken punycode label
-        shown = host
-    return {"url": link, "host": host, "host_shown": shown, "punycode": shown != host}, None
+        ascii_host = host.encode("idna").decode("ascii")
+        shown = ascii_host.encode("ascii").decode("idna")
+    except (UnicodeError, ValueError):  # a label too long or a broken punycode label
+        return None, "invalid_link"
+    return {"url": link, "host": ascii_host, "host_shown": shown, "punycode": not shown.isascii()}, None
 
 
 async def _run_ffmpeg(args, timeout) -> int:
@@ -91,7 +99,10 @@ class Stories:
         self._folder = Path(folder)
         self._run, self._which, self._clock = run, which, clock
 
-    def _clean(self):
+    def clean(self):
+        """Remove story pictures older than a day; the sidecar calls it at start too."""
+        if not self._folder.is_dir():
+            return
         old = self._clock() - KEEP
         for path in self._folder.iterdir():
             try:
@@ -119,7 +130,7 @@ class Stories:
         if not _is_image(data):
             raise StoryError("not_an_image")
         self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._clean()
+        self.clean()
         name = secrets.token_hex(8)
         own, out = self._folder / f"{name}.in", self._folder / f"{name}.jpg"
         fd = os.open(own, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
@@ -144,7 +155,8 @@ def _shows(back, story_id, link) -> bool:
     """The story read back is this one, with exactly the link given (or none)."""
     if not back or back.get("id") != story_id:
         return False
-    urls = [(layer.get("clickable_link") or {}).get("url") for layer in back.get("layers") or []]
+    urls = [layer["clickable_link"].get("url") for layer in back.get("layers") or []
+            if isinstance(layer.get("clickable_link"), dict)]  # other layers (a sticker, text) carry no link
     return urls == ([link] if link is not None else [])
 
 

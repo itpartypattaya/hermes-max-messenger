@@ -59,7 +59,7 @@ class StoryHarness(Harness):
         self.picture = self.data_dir / "vacancy.png"
         self.picture.write_bytes(png())
 
-    def _photo(self, facts, path, caption):
+    def _photo(self, facts, path, caption, digest=None):
         self.photos.append((facts.get("chat_id"), facts.get("thread_id"), path, caption))
         return self.photo_ok
 
@@ -130,6 +130,86 @@ class StoryToolTest(unittest.TestCase):
         self.assertIn("⚠️", caption)
         self.assertIn("яндекс.рф", h.hook(draft_id)["message"])
 
+    def test_stories_are_drafted_only_in_a_direct_chat(self):
+        # review: the picture is shown before any yes; in a group it would show a file to the group
+        h = StoryHarness(settings={"gateway_dm_only": False}, facts={**CHAT, "chat_type": "group"})
+        self.assertEqual(h.story()["status"], "refused")
+        self.assertEqual((h.calls, h.photos), ([], []))
+
+    def test_a_caption_over_telegram_s_limit_is_refused_before_anything_is_shown(self):
+        h = StoryHarness()
+        real = notice.CAPTION_LIMIT
+        notice.CAPTION_LIMIT = 100  # any caption of a story is longer: the check itself is what is tested
+        try:
+            result = h.story()
+        finally:
+            notice.CAPTION_LIMIT = real
+        self.assertEqual(result["status"], "too_long")
+        self.assertEqual(h.photos, [])
+        self.assertIn("cancelled", sum(h.sidecar_states().values(), []))
+
+    def test_the_card_keeps_the_end_of_a_long_site_name(self):
+        h = StoryHarness()
+        draft_id = h.story(link="https://hh.ru." + "a" * 60 + ".evil.com/x")["draft_id"]
+        card = h.hook(draft_id)["message"]
+        self.assertIn("evil.com", card, "the registrable part of the host stays on the card")
+
+    def test_a_picture_changed_between_draft_and_preview_is_not_shown(self):
+        posted = []
+        h = StoryHarness()
+
+        def ok(request, timeout):
+            posted.append(request.full_url)
+
+            class Answer:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self):
+                    return b'{"ok": true}'
+            return Answer()
+
+        def swap_then_show(facts, path, caption, digest=None):
+            Path(path).chmod(0o600)
+            Path(path).write_bytes(b"\xff\xd8\xff another picture")
+            return notice.send_photo("TOKEN", "42", "77", path, caption, digest=digest, opener=ok)
+
+        h.handlers = tools.make_handlers(lambda: h.data_dir, h.settings.get_config, drafts=h.drafts,
+                                         post_message=h._post, facts=lambda: h.facts, call=h._call,
+                                         post_photo=swap_then_show)
+        self.assertEqual(h.story()["status"], "preview_failed")
+        self.assertEqual(posted, [], "a picture other than the frozen one is never shown")
+
+    def test_the_default_preview_goes_to_the_chat_and_topic_of_the_turn_with_the_bot_token(self):
+        h = StoryHarness()
+        seen = []
+        real_send, real_secret = tools.notice.send_photo, tools.hermes_secret
+        tools.notice.send_photo = lambda *a, **k: seen.append((a, k)) or True
+        tools.hermes_secret = lambda name: "TOKEN-123" if name == "TELEGRAM_BOT_TOKEN" else None
+        try:
+            h.handlers = tools.make_handlers(lambda: h.data_dir, h.settings.get_config, drafts=h.drafts,
+                                             post_message=h._post, facts=lambda: h.facts, call=h._call)
+            self.assertEqual(h.story()["status"], "draft_ready")
+        finally:
+            tools.notice.send_photo, tools.hermes_secret = real_send, real_secret
+        (args, kwargs), = seen
+        self.assertEqual(args[:3], ("TOKEN-123", "42", "77"))
+        self.assertTrue(kwargs.get("digest"))
+
+    def test_after_a_publish_of_unknown_outcome_the_next_picture_says_check_max_first(self):
+        h = StoryHarness()
+        h.max.story_error = TimeoutError()
+        draft_id = h.story()["draft_id"]
+        h.answer(draft_id, "once")
+        self.assertEqual(h.confirm(draft_id)["status"], "unknown")
+        h.max.story_error = None
+        h.story()
+        self.assertIn("неясным исходом", h.photos[-1][3])
+        self.assertNotIn("неясным исходом", h.photos[0][3])
+
     def test_a_story_without_a_link_says_so(self):
         h = StoryHarness()
         args = {"image_path": str(h.picture)}
@@ -183,8 +263,10 @@ class SendPhotoTest(unittest.TestCase):
             self.assertIs(notice.send_photo("TOKEN-123", "42", "77", path, "подпись", opener=opener), True)
         (url, body, timeout), = sent
         self.assertTrue(url.endswith("/botTOKEN-123/sendPhoto"))
-        for part in (b'name="chat_id"', b"42", b'name="message_thread_id"', b"77", b'name="photo"',
-                     "подпись".encode("utf-8"), b"\xff\xd8\xff"):
+        # each field with its own value (review: 42 and 77 swapped would pass a loose check), the whole picture
+        for part in (b'name="chat_id"\r\n\r\n42\r\n', b'name="message_thread_id"\r\n\r\n77\r\n',
+                     b'name="caption"\r\n\r\n' + "подпись".encode("utf-8") + b"\r\n",
+                     b'filename="story.jpg"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0story\r\n'):
             self.assertIn(part, body)
         self.assertLessEqual(timeout, 30)
 
@@ -207,9 +289,10 @@ class SendPhotoTest(unittest.TestCase):
         with notice_dir() as path:
             self.assertIs(notice.send_photo("TOKEN-123", "42", None, path, "x", opener=not_ok), False)
 
-        with notice_dir() as path:
+        with notice_dir() as path, self.assertLogs("max_messenger.notice", level="WARNING") as logs:
             self.assertIs(notice.send_photo("TOKEN-123", "42", None, path, "x", opener=refused), False)
             self.assertIs(notice.send_photo("", "42", None, path, "x", opener=refused), False)
+        self.assertFalse(any("TOKEN-123" in line for line in logs.output), logs.output)
         self.assertIs(notice.send_photo("TOKEN-123", "42", None, "/no/such/file.jpg", "x", opener=refused), False)
 
 

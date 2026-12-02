@@ -5,6 +5,7 @@ has no bridge settings yet, nobody else can tell the person it was not sent. One
 the Bot API (standard library only), in a thread, so the gateway never waits for it; it never
 raises and never logs the URL (the token is part of it).
 """
+import hashlib
 import json
 import logging
 import secrets
@@ -17,6 +18,7 @@ from ..sidecar.telegram import API, message_payload
 TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
 TIMEOUT = 10
 PHOTO_TIMEOUT = 20
+CAPTION_LIMIT = 1024  # Telegram's limit for the caption of a photo
 logger = logging.getLogger("max_messenger.notice")
 
 
@@ -27,14 +29,18 @@ def _post(token: str, body: dict):
         pass
 
 
-def send_photo(token, chat_id, thread_id, path, caption, *, opener=urllib.request.urlopen) -> bool:
+def send_photo(token, chat_id, thread_id, path, caption, *, digest=None, opener=urllib.request.urlopen) -> bool:
     """Show a picture with its caption in a chat (and topic) through the Bot API (0.9.0, the story preview):
-    True only when Telegram says ok. Never raises; never logs the URL (the token is part of it)."""
+    True only when Telegram says ok. With `digest`, only the very picture the sidecar froze is shown. Never
+    raises; never logs the URL (the token is part of it)."""
     try:
         if not isinstance(token, str) or not token.strip():
             logger.warning("max-messenger story preview: no bot token")
             return False
         data = Path(path).read_bytes()
+        if digest is not None and hashlib.sha256(data).hexdigest() != digest:
+            logger.warning("max-messenger story preview: the picture changed after the draft; not shown")
+            return False
         boundary = secrets.token_hex(16)
         fields = {"chat_id": str(chat_id), "caption": caption}
         if thread_id not in (None, ""):

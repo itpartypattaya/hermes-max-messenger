@@ -35,6 +35,10 @@ QUOTE_CHARS = 120
 UNCERTAIN = {"unknown", "sent_unverified"}
 FINISHED_KEPT = 24 * 3600  # finished drafts stay readable in memory this long
 CANCEL_REASONS = {"preview_failed", "too_long"}
+STORY_REASONS = {  # why a story was not published (0.9.0): not a refusal of MAX
+    "file_changed": "The story picture changed after the preview; nothing was published. Make a new draft.",
+    "file_failed": "The picture could not be read or MAX did not take it; nothing was published.",
+}
 HINTS = {
     "auth_required": "The MAX session needs a person to sign in again in a terminal "
                      "(`hermes max-messenger login`). Tell the user; do not retry.",
@@ -429,7 +433,9 @@ class Sender:
         draft = self._new_draft(session_key, status["account_id"], "", None, None, status, kind="story",
                                 story=(str(frozen), digest, link))
         return {"ok": True, "status": "draft_ready", "draft_id": draft.draft_id, "expires_in": self._ttl,
-                "kind": "story", "image": str(frozen), "link": shown, "audience": "contacts", "hours": 48}
+                "kind": "story", "image": str(frozen), "digest": digest, "link": shown, "audience": "contacts",
+                "hours": 48,
+                "warning": "recent_uncertain_send" if self._recent_uncertain(status["account_id"]) else None}
 
     async def cancel(self, args):
         session_key, draft_id = self._session(args), args.get("draft_id")
@@ -490,7 +496,11 @@ class Sender:
             path, digest, link = draft.story
             await stories.publish(adapter, self._journal, draft.draft_id, path=path, digest=digest, link=link,
                                   account_id=draft.account_id, timeout=stories.PUBLISH_TIMEOUT, track=track)
-            return self._answer(draft)
+            out = self._answer(draft)
+            reason = (self._journal.last(draft.draft_id) or {}).get("reason")
+            if draft.state == "failed_before_send" and reason in STORY_REASONS:
+                out["reason"], out["hint"] = reason, STORY_REASONS[reason]
+            return out
         await deliver(adapter, self._journal, draft.draft_id, chat_id=draft.chat_id, text=draft.text,
                       reply_to=draft.reply_to, canonical=draft.canonical, account_id=draft.account_id,
                       timeout=self._timeout, fields={"source": "tool"}, track=track,

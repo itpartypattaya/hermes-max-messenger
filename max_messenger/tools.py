@@ -61,9 +61,9 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
     """Handlers keyed by tool name. `get_data_dir` resolves the per-profile data dir on each call.
     `post_photo(facts, path, caption) -> bool` shows the story picture in the chat of the turn (0.9.0)."""
     if post_photo is None:
-        def post_photo(current, path, caption):
+        def post_photo(current, path, caption, digest=None):
             return notice.send_photo(hermes_secret(notice.TOKEN_NAME), current.get("chat_id"),
-                                     current.get("thread_id"), path, caption)
+                                     current.get("thread_id"), path, caption, digest=digest)
 
     def ask_sidecar(op: str, args: dict, timeout=None) -> dict:
         if sync is not None:
@@ -211,6 +211,8 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         off = sending_off() or stories_off()
         if off:
             return off
+        if current.get("chat_type") != "dm":  # the picture is shown before any yes: never to a group
+            return json.dumps({"status": "refused", "reason": "stories_dm_only"})
         args = args if isinstance(args, dict) else {}
         image_path, link = args.get("image_path"), args.get("link")
         if not isinstance(image_path, str) or not image_path or (link is not None and not isinstance(link, str)):
@@ -225,7 +227,12 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
         if prepared.get("status") != "draft_ready":
             return json.dumps(prepared, ensure_ascii=False)
         draft_id = prepared["draft_id"]
-        delivered = post_photo(current, prepared["image"], preview.story_caption(prepared)) is True
+        caption = preview.story_caption(prepared)
+        if len(caption) > notice.CAPTION_LIMIT:
+            ask_sidecar("cancel", {"session_key": session_key, "draft_id": draft_id, "reason": "too_long"})
+            return json.dumps({"status": "too_long", "hint": "The link is too long to show with the picture. "
+                                                             "Use a shorter link."})
+        delivered = post_photo(current, prepared["image"], caption, digest=prepared.get("digest")) is True
         log("preview_posted", draft=draft_id[:6], delivered=delivered, kind="story")
         if not delivered:
             ask_sidecar("cancel", {"session_key": session_key, "draft_id": draft_id, "reason": "preview_failed"})
