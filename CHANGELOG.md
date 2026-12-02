@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.1 (2026-12-03) — the observer
+- The sidecar now listens to edits, deletions and read marks of MAX (PyMax 2.5.0 `on_message_edit`,
+  `on_message_delete`, `on_message_read`, and opcode 140, a deletion of a range, which PyMax does not
+  dispatch) and does nothing with them but one line each in the sidecar log, with codes only: never a chat,
+  message or user id, a time, a text or a name. `observe edit by=self|peer`; `observe delete
+  by=self|peer|unknown ids=1|many ttl=yes|no`; `observe delete_range`; `observe read by=self|peer
+  unread=yes|no mark=equals_send|after_last_send|before_last_send|no_send`, the mark against the account's
+  own messages in that chat (the last five since the sidecar started), and for the account's own mark
+  `soon=yes|no`: within 10 s of its last message there.
+- Why: mirroring edits and deletions in the topic and a read mark on a reply are planned, but whether these
+  events reach a `WebClient` session at all, and what a read mark means, was never seen live. A few days of
+  these lines decide it before any code is written for them.
+- A deleted message that PyMax hands over with its text never leaves the adapter: only who sent it, how
+  many ids and the `ttl` flag do (a test with PyMax's own models, run in the sidecar's venv).
+
 ## 0.9.0 (2026-12-03) — stories by button
 - New tool `max_story_draft {image_path, link?}`: a story of the account, in the two steps of a send.
   The picture (JPEG, PNG or WebP, at most 20 MB, read with a bounded read) is copied into

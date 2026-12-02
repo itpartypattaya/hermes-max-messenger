@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from . import observe
 from . import story as stories
 from .contract import NotSent, NotUploaded
 from .read import all_attaches, forwarded_of
@@ -157,6 +158,7 @@ async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, 
     if not _int(message_id):
         return step("unknown", reason="no_id")
     step("sent", message_id)
+    observe.observer.sent(chat_id, sent.get("time"))
     try:
         back = await asyncio.wait_for(adapter.get_message(chat_id, message_id),
                                       timeout=max(deadline - loop.time(), 0.01))
