@@ -37,14 +37,18 @@ They work only for the people and chats the plugin settings allow. Elsewhere the
   version sending works only from Telegram) are the user's choices, not something to work around.
 
 ## The bridge
-If the user turned the bridge on, incoming MAX messages appear in one Telegram topic, and a reply
-there by an allowed person goes to MAX directly, without you. You never see those replies and do
-not need to send them again. Voice messages come into the topic as voice messages; a long one may
-get two lines about it in its caption ("🤖 О чём", "👉 Итог"), written by a model, so they can be
-wrong. `hermes max-messenger voice-summary` is run by the bridge, never by you.
-A reply there
-starting with "!" (`!скрыть`, `!вернуть`) is a bridge command, not for you. A message in that topic
-that is not a reply to the bot reaches you as usual.
+If the user turned the bridge on, the Hermes bot posts incoming MAX messages into Telegram, and the
+user answers people in MAX from there directly, without you. You never see what goes through the
+bridge and do not need to send it again; if the user asks what was said, read it with `max_history`.
+- In the user's direct chat with the bot, each MAX chat has its own topic. Everything the user writes
+  in a bridge topic goes to that MAX chat, and you never see those topics, nor a reply that quotes a
+  message from MAX. Other topics of that chat are conversations with you as usual.
+- In a topic of a Telegram group, a reply to a bridge post by an allowed person goes to MAX; a
+  message in that topic that is not a reply to the bot reaches you as usual.
+Voice messages come in as voice messages; a long one may get two lines about it in its caption
+("🤖 О чём", "👉 Итог"), written by a model, so they can be wrong. `hermes max-messenger
+voice-summary` is run by the bridge, never by you. Lines starting with "!" (`!скрыть`, `!блок`,
+`!вернуть`) are bridge commands, not for you.
 
 ## States you cannot fix
 Say which command the user should run in a terminal on the Hermes machine:

@@ -21,7 +21,8 @@ checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
 preview and approval card of agent sends in Telegram, and files and voice messages sent from a topic
-to MAX. All versions in the [changelog](CHANGELOG.md) are unreleased; there are no tags yet.
+to MAX. 0.5.2 is the first tagged release; earlier versions in the
+[changelog](CHANGELOG.md) were not tagged.
 
 ## Contents
 - [Before you use it](#before-you-use-it)
