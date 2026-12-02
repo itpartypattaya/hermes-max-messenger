@@ -61,8 +61,10 @@ def caption_payload(chat_id: int, message_id: int, caption: str) -> dict:
 
 
 def text_payload(chat_id: int, message_id: int, text: str) -> dict:
-    """`editMessageText` body (0.10.0): plain text, like the post itself."""
-    return {"chat_id": chat_id, "message_id": message_id, "text": text}
+    """`editMessageText` body (0.10.0): plain text without a link preview, like the post itself (an edit
+    without `link_preview_options` would add one)."""
+    return {"chat_id": chat_id, "message_id": message_id, "text": text,
+            "link_preview_options": {"is_disabled": True}}
 
 
 def error_from(status, body) -> TelegramError:
@@ -188,7 +190,7 @@ class Telegram:
         await self._call("editMessageText", text_payload(chat_id, message_id, text))
 
     async def delete_messages(self, chat_id: int, message_ids):
-        """`deleteMessages`: Telegram skips what it cannot find; a post older than 48 hours is refused."""
+        """`deleteMessages`; anything but `True` is an error. The bridge itself keeps to posts under 48 hours."""
         if await self._call("deleteMessages", {"chat_id": chat_id, "message_ids": list(message_ids)}) is not True:
             raise TelegramError(200)
 

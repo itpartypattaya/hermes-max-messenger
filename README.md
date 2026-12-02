@@ -300,15 +300,20 @@ there and goes out already edited.
 
 When a person deletes a message in MAX, the bridge takes its post back: a post younger than 48 hours
 is deleted (Telegram lets a bot delete its own posts that long), an older one, or one Telegram refuses
-to delete, has its text replaced with "🗑 Удалено в MAX". A message still waiting in the queue is never
+to delete, has its text replaced with "🗑 Удалено в MAX" (a photo, file or voice message keeps its
+attachment and only its caption becomes that line: Telegram does not let a bot remove an attachment
+from a post). A message still waiting in the queue is never
 posted; one deleted while its post is on its way is deleted right after. After the sidecar was down,
 messages MAX already marks deleted are not posted. The deleted text is never logged or kept: only the
 ids reach the bridge.
 
 Not changed: posts of 0.9.1 and earlier (how they went is not known: deletion still marks them),
 messages of a hidden sender, and messages that went only into a summary post. A short Telegram pause
-(up to 10 s) is waited out once; a longer one leaves the post as it is, with a line in the sidecar
-log. Not checked live yet: whether a `WebClient` session gets edits and deletions of the other person
+(up to 10 s) is waited out once; a longer one, or any other failure, leaves the post as it is, with a
+line in the sidecar log, and the change is not tried again (MAX sends it once). Edits and deletions made
+while the sidecar was down are not carried over to posts already in the topic, and an edit or deletion
+made within a moment of the message itself (while the bridge still asks MAX for the sender's name) can
+be missed. Not checked live yet: whether a `WebClient` session gets edits and deletions of the other person
 at all (the 0.9.1 observer shows it).
 
 ### Voice summaries
