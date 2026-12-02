@@ -16,12 +16,13 @@ The plugin connects to MAX through [PyMax](https://pypi.org/project/maxapi-pytho
 unofficial third-party client library, and keeps that connection in a separate process (the
 sidecar), so neither PyMax nor its dependencies ever load into Hermes.
 
-**Status: 0.5.2, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
+**Status: 0.6.0, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
 checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
-preview and approval card of agent sends in Telegram, and files and voice messages sent from a topic
-to MAX. 0.5.2 is the first tagged release; earlier versions in the
+preview and approval card of agent sends in Telegram, files and voice messages sent from a topic
+to MAX, and photos and files from MAX posted as attachments (0.6.0; its links were checked by a spike).
+0.5.2 is the first tagged release; earlier versions in the
 [changelog](CHANGELOG.md) were not tagged.
 
 ## Contents
@@ -166,7 +167,8 @@ bridge:
   card. While MAX does not answer about the person, the card waits and comes with a later post; it is
   never posted half empty.
 - **MAX → Telegram.** Each incoming message is posted by the Hermes bot: who wrote it, the text,
-  marks like `[фото]` or `[файл]` for attachments. A voice message comes as a Telegram voice message
+  marks like `[фото]` or `[файл]` for attachments (with `media.enabled`, one photo or one file comes
+  as the attachment itself, [below](#photos-and-files-from-max)). A voice message comes as a Telegram voice message
   with its length; if the file cannot be fetched or Telegram does not take it, as a text saying to
   listen in MAX. A shared contact shows its name, and its phone number only with `contact_phone:
   true`. Channels and your own messages are never posted.
@@ -224,6 +226,8 @@ such an event sends nothing, and you are asked to send replies one by one.
 | `voice_summary.enabled` | `false` | Two lines about long voice messages (below). |
 | `voice_summary.min_seconds` | `60` | From this length on. |
 | `voice_summary.hermes` | `""` | Path to `hermes` if it is neither on `PATH` nor in `~/.local/bin`. |
+| `media.enabled` | `false` | Photos and files from MAX as real attachments (below). |
+| `media.max_mb` | `20` | Size limit of a file, 1 to 50 MB; a bigger one comes as text. |
 
 ### Hide a sender: `!скрыть`, `!блок`, `!вернуть`
 Reply `!скрыть` (or `!блок`) to a message of a person: nothing from that MAX user comes into
@@ -245,6 +249,40 @@ posted, gets two lines in its caption, so you can decide whether to listen now: 
   leaves the caption as it was.
 - The voice goes to your speech-to-text provider and the text to your model provider. Turn this on
   only if the people who write to you would agree.
+
+### Photos and files from MAX
+Off by default. With `media.enabled: true` (both layouts), a MAX message with one photo or one file
+lands in the topic as the photo itself or as a document under its own name, with the same first line
+("who · where") and the message text as the caption. A reply to it goes to MAX as a reply to that
+message; `!скрыть` works as with text.
+
+```yaml
+bridge:
+  media:
+    enabled: true
+    max_mb: 20        # 1 to 50; a bigger file comes as text
+```
+
+- **Still marks:** several photos or files in one message (albums), videos, stickers and round videos.
+  Voice messages are unchanged.
+- **Text instead of the attachment** for a file MAX marks as unsafe (`unsafe`) — the bridge does not
+  even download it; a file over `max_mb`; a photo or file that could not be fetched, or that Telegram
+  took neither as a photo nor as a document. The text names the file and its size and says to open
+  it in MAX. A photo over 10 MB (Telegram's limit for photos), or one it refuses as a photo, goes as a
+  document.
+- **The file link** is asked of MAX right before the upload, so a queue or a gap never leaves dead
+  links; a link that still does not answer is asked for once more (a photo: its message is read again).
+- **Telegram trouble.** Not reached or 5xx: the queue waits and the attachment goes later. An upload
+  with no answer in time may have reached Telegram: the bridge posts nothing more for it, neither the
+  attachment again nor a text. If the topic does not have it, look in MAX.
+- **Memory and logs.** A file is downloaded into the sidecar's memory, one at a time; its contents,
+  name and link never reach the disk or the logs.
+- **Where the files go.** Photos and documents of the people who write to you (CVs, scans) land in
+  the cloud of Telegram: in your direct chat with the bot, and in the group layout before every member
+  of the group. The model does not see them: the hook takes bridge topics away from it. But when you
+  reply to a post with an attachment, the Telegram adapter of Hermes downloads that attachment into its
+  cache on the server's disk before the hook runs, as it does with any media replied to. Turn this on
+  only if that is fine with you.
 
 ### Limits
 - At most 20 posts a minute. In the group layout the rest go into one summary post: how many and
@@ -317,7 +355,9 @@ nothing asks for a code or a QR on its own.
 - **Where your messages go.** Into the agent's context, and so into session history and to your
   model provider, only through the tools. The full text of an outgoing agent message is shown in the
   chat before confirmation. With the bridge on, incoming MAX messages are visible to everyone in the
-  Telegram chat they are posted to.
+  Telegram chat they are posted to. With `media.enabled`, photos and documents of the people who write
+  to you are kept in the cloud of Telegram and, once you reply to such a post, in the Hermes cache on
+  the server's disk.
 - **The bridge hook** `pre_gateway_dispatch` sees every incoming gateway message before
   authorization. It takes bridge topics and replies to bridge posts away from the model (see above)
   and lets everything else through. It reads the sidecar's `bridge.db` and spends at most 2 s on the
@@ -356,8 +396,8 @@ What is not protected:
 ## Not in this version
 - Agent tools: files (sending or downloading), forwarding, deleting, voice, search, stories; sending
   from CLI, TUI or Desktop.
-- Bridge: mirroring edits and deletions; sending stickers, round videos, GIFs, contacts, locations,
-  polls or albums to MAX.
+- Bridge: mirroring edits and deletions; albums and videos from MAX as real attachments (they come
+  as marks); sending stickers, round videos, GIFs, contacts, locations, polls or albums to MAX.
 - Several MAX accounts per profile; Windows.
 
 ## Development
