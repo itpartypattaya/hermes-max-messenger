@@ -36,7 +36,9 @@ in the history of `main` (developed on the `sidecar-v1` branch, merged by PR #7)
   topic; nothing goes to the chat without a topic. The group layout of 0.4 is unchanged.
 - Anything the person writes in a topic goes to that MAX chat (`bridge_say`): text, photo, file, video,
   voice (as voice, with its length), forwards with a "Переслано от" line. Stickers, round videos, GIFs,
-  contacts, locations, polls, albums, glued messages, quotes of another chat and "!"/"/" lines do not.
+  contacts, locations, polls, albums and several files at once, forwards glued to a text, quotes of
+  another chat and "!"/"/" lines do not. Texts glued together go as one message without a reply
+  target; a glue the hook cannot tell apart does not go.
   A file is fetched with `getFile` (20 MB) and uploaded by PyMax inside the send; a send is checked
   only when MAX has the attachment.
 - The hook keeps every bridge topic (also one the bridge replaced) and every reply quoting MAX from
