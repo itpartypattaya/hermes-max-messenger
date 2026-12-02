@@ -12,6 +12,7 @@ The HTTP session is a fake shaped like aiohttp's (`get` → response with `statu
 `content.iter_chunked`): aiohttp is not installed outside the sidecar venv.
 """
 import asyncio
+import sys
 import tracemalloc
 import unittest
 
@@ -118,6 +119,9 @@ class FetchTest(unittest.TestCase):
                 fetch(session=Session(Response(status=status)))
             self.assertEqual(caught.exception.code, status)
 
+    @unittest.skipIf(sys.version_info < (3, 12), "tracemalloc of 3.11 overcounts a bytearray growing in place: a "
+                     "bare `+=` loop of 16 MB shows a 97 MB peak there, while the process grows by the file's size "
+                     "(checked 02.12.2026 with ru_maxrss); the sidecar venv runs 3.14")
     def test_a_file_is_held_once_in_memory_while_read(self):
         """0.6.0 fetches documents up to 50 MB on a server shared with the agent: the peak is about the
         file's size, not twice it (chunks kept and then joined into a copy)."""
