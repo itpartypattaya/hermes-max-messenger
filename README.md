@@ -174,9 +174,14 @@ bridge:
   photo, a file, a video, a voice message (as a voice message), a forward (marked "Переслано от …").
   A file is fetched from Telegram (20 MB at most) and uploaded to MAX; a send counts as checked only
   when MAX has the attachment too. Replying to a bridge post makes your message a reply in MAX.
-- **What does not go to MAX:** stickers, round videos, GIFs, contacts, locations, polls, albums,
-  several messages glued together, a quote of another chat, a forwarded post of the bot, and any
-  message with a line starting with `!` or `/`. The bot answers in the topic why.
+- **What does not go to MAX:** stickers, round videos, GIFs, contacts, locations, polls, albums and
+  several photos or files at once, a forward together with your own text, a quote of another chat,
+  a forwarded post of the bot, and any message with a line starting with `!` or `/`. The bot answers
+  in the topic why.
+- **Several texts in a row.** Texts sent almost at once are glued into one event by the Telegram
+  adapter of Hermes. In a direct-chat topic such a glue goes to MAX as one message, its lines in
+  order, without a reply to a quote. When the glue cannot be told apart, nothing goes and the bot
+  asks to send them one by one. A text sent right before a photo becomes its caption.
 - **Outcomes.** `👍` on your message when MAX has it. Otherwise a short note: `⚠️` sent but not
   checked, `❓` unknown, `❌` not sent and why. After `⚠️` or `❓` do not send again; look in MAX.
 - **The model never sees a bridge topic.** The `pre_gateway_dispatch` hook takes (`skip`) every
@@ -242,9 +247,13 @@ posted, gets two lines in its caption, so you can decide whether to listen now: 
   only if the people who write to you would agree.
 
 ### Limits
-- At most 20 posts a minute; the rest go into one summary post.
-- After the sidecar was down, the bridge posts a note that messages may be missing and then the ones
-  it finds: the last 30 messages per chat at most, from the first page of chats.
+- At most 20 posts a minute. In the group layout the rest go into one summary post: how many and
+  from whom, the messages themselves stay in MAX. In a direct chat the posts wait in the queue and
+  come later.
+- After the sidecar was down, the bridge posts the messages it finds: the last 30 per chat at most,
+  from the first page of chats. In the group layout a note that messages may be missing comes first.
+  A direct chat gets no general note; a chat that may hold more gets a note in its topic that only
+  its last 30 messages are shown and the earlier ones are in MAX.
 - After a restart of the sidecar, the bridge wakes up with the next message to the bot or a call of
   a `max_*` tool, or within about an hour from the gateway's idle task.
 - Bridge posts are remembered for 90 days; in the group layout, a reply to an older post goes the
