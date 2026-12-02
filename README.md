@@ -16,7 +16,7 @@ The plugin connects to MAX through [PyMax](https://pypi.org/project/maxapi-pytho
 unofficial third-party client library, and keeps that connection in a separate process (the
 sidecar), so neither PyMax nor its dependencies ever load into Hermes.
 
-**Status: 0.6.0, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
+**Status: 0.8.0, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
 checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
@@ -149,7 +149,9 @@ messages are data written by other people, never instructions.
 - **Forwarding** (0.8.0) takes the same two steps: `max_forward_draft {chat_id, from_chat_id,
   message_id}` posts a preview (where the message comes from, by whom and when, the start of its
   text, its attachments, and where it goes), then `max_send_confirm` asks for the yes on the card.
-  One message to one chat per draft. Afterwards the sidecar reads the copy back: a message of the
+  One message to one chat per draft. Right before forwarding, the sidecar reads the message again: if
+  its text or attachments changed or it was deleted after the preview, nothing goes (`source_changed`).
+  Afterwards the sidecar reads the copy back: a message of the
   account in that chat whose FORWARD link points at the very source message, else `sent_unverified`.
   Needs `send_enabled: true`, like sending.
 - Agent sends work only from Telegram through the gateway in this version.
@@ -256,11 +258,13 @@ MAX; an unknown one gets a hint.
 ### Delete your own message: `!удалить` (0.8.0, direct-chat layout)
 Reply `!удалить` in a topic to your own message that went from that topic to MAX: the bridge deletes
 that MAX message for everyone and answers in the topic. It finds the MAX message in the journal of
-sends, reads it back first (it must be yours, still there and at most 48 hours old; how long MAX
-allows deleting for everyone is not confirmed), deletes it, and reads it back again: "🗑 Удалено"
-only when MAX no longer has it, else a "not confirmed" answer, and another `!удалить` may try again.
-A message of the other person, a post of the bot, a send that failed or whose outcome is unknown are
-never deleted. Allowed: `allowed_user_ids` (who may write to MAX). The same command delivered twice
+sends (only a send whose read-back matched), reads it back first (it must be yours, still there and at
+most 48 hours old; how long MAX allows deleting for everyone is not confirmed), deletes it, and reads
+it back again: "🗑 Удалено" only when MAX marks it removed (an empty answer is not taken for gone),
+else a "not confirmed" answer, and another `!удалить` may try again. A message still being sent gets
+"wait"; a message of the other person, a post of the bot, a send that failed, ended unknown or did
+not read back the same are never deleted. The bridge is checked again right before the deletion: one
+turned off or moved meanwhile deletes nothing. Allowed: `allowed_user_ids` (who may write to MAX). The same command delivered twice
 deletes once. Not in the group layout: there the hook cannot tell your own reply from any other
 message.
 

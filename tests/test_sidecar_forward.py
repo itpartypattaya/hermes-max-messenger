@@ -115,6 +115,25 @@ class SendForwardTest(ForwardBase):
         self.assertEqual(self.send(draft_id, session="s2")["status"], "draft_unknown")
         self.assertEqual(self.max.forwarded, [])
 
+    def test_a_message_edited_after_the_preview_is_not_forwarded(self):
+        # review: the human said yes to what the preview showed, not to what the message says now
+        draft_id = self.forward()["draft_id"]
+        self.max.store[(SOURCE_CHAT, SOURCE_MSG)] = {**self.max.store[(SOURCE_CHAT, SOURCE_MSG)],
+                                                     "text": "Другой текст", "status": "EDITED"}
+        self.assertEqual(self.send(draft_id)["status"], "source_changed")
+        self.assertEqual(self.max.forwarded, [])
+
+    def test_a_deleted_message_gives_no_draft(self):
+        self.max.store[(SOURCE_CHAT, SOURCE_MSG)] = {**self.max.store[(SOURCE_CHAT, SOURCE_MSG)], "status": "REMOVED"}
+        self.assertEqual(self.forward()["status"], "message_not_found")
+
+    def test_the_outcome_of_a_bridge_record_is_not_handed_to_the_model(self):
+        # review: `max_status {draft_id: "tg:…"}` must not read the bridge's journal records
+        self.path.write_text('{"key":"tg:1:2","state":"deleted","time":1,"source":"bridge","chat_id":5,'
+                             '"max_message_id":9}\n', encoding="utf-8")
+        sender = self.new_sender()
+        self.assertEqual(run(sender.outcome({"draft_id": "tg:1:2"}))["status"], "draft_unknown")
+
     def test_a_new_draft_of_the_session_replaces_a_pending_forward(self):
         old = self.forward()["draft_id"]
         self.prepare()

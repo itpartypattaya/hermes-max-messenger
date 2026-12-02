@@ -40,7 +40,10 @@ COMMANDS = {"!скрыть": ("hide", False), "!блок": ("hide", True), "!в�
             "!удалить": ("delete", False)}
 TAKEN = {"accepted", "duplicate", "refused", "not_a_bridge_thread"}
 COMMAND_TAKEN = {"done", "duplicate", "unknown_sender", "not_a_bridge_message",  # the sidecar answers these itself
-                 "accepted", "not_own_message", "not_sent", "already_deleted", "delete_busy"}
+                 "accepted", "not_own_message", "not_sent", "already_deleted", "delete_busy", "still_sending",
+                 "not_verified"}
+DELETE_UNKNOWN = ("⚠️ Неизвестно, принял ли мост «!удалить»: проверьте в приложении MAX, удалено ли сообщение, "
+                  "прежде чем повторять.")
 
 UNAVAILABLE = "❌ Сообщение не обработано: служебная база недоступна. Повторите через минуту."
 DISABLED = "❌ Мост в MAX выключен, сообщение не ушло."
@@ -267,6 +270,8 @@ def _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user
     log("bridge_command", status=status, command=command)
     if status in COMMAND_TAKEN:
         return None
+    if command == "delete" and status in ("sidecar_timeout", "sidecar_lost"):  # it may be under way already
+        return say(DELETE_UNKNOWN)
     if status == "bridge_not_ready" and sync is not None:
         sync.kick(force=True)
     say(COMMAND_NOT_READY if status == "bridge_not_ready" else COMMAND_NOT_DONE)

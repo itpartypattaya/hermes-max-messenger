@@ -17,6 +17,17 @@
   message in the target chat with a FORWARD link to the very source chat and message, else
   `sent_unverified`; `unknown` is never repeated. The same gate and `send_enabled` as sending; a new
   draft of the session (a text or a forward) replaces the pending one.
+- After the Codex and Fable 5.2 reviews: only a send whose read-back matched can be deleted; a
+  deletion is taken on disk at once (a second `!удалить` finds it busy, a restart cannot lose it, and
+  a restart says "check in MAX", not "not sent"); "deleted" only for `status: REMOVED`, an empty
+  answer is "not found" and changes nothing; the bridge is checked again right before the deletion; a
+  message still being sent gets "wait"; a lost answer of the sidecar says "check in MAX" instead of
+  "repeat"; the sidecar itself requires the direct-chat layout and the topic. A forward reads the
+  message again right before going and refuses it if it changed or was deleted after the preview
+  (`source_changed`); a deleted message gives no draft. `max_status` no longer reads the bridge's
+  records. The draft tools pass `warning` to the agent too. README states 0.8.0.
+- Upgrading: restart the sidecar after updating the plugin (`hermes max-messenger stop` / `start`, or
+  `systemctl --user restart max-messenger`); an older sidecar does not know the new operations.
 - Not checked live yet: deleting for everyone and its time limit in MAX, the shape of a forwarded copy
   read back (`link.chat_id`), both on a real install.
 

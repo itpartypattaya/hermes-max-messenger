@@ -15,6 +15,8 @@ it is a message of the account in the target chat whose FORWARD link points at t
 A story (0.9.0, `prepare_story`): a draft holding a frozen picture (`story.py`), published by `story.publish`.
 """
 import asyncio
+import hashlib
+import json
 import logging
 import secrets
 import time
@@ -49,6 +51,8 @@ HINTS = {
     "not_an_image": "That file is not a picture ffmpeg can read (JPEG, PNG or WebP).",
     "too_big": "The picture is over 20 MB.",
     "stories_unavailable": "This sidecar cannot make stories.",
+    "source_changed": "The message changed, was deleted or could not be read again after the preview; nothing "
+                      "was forwarded. Make a new draft, so the user sees what goes.",
     "message_not_found": "MAX does not have this message in that chat. Take from_chat_id and message_id from "
                          "max_chats and max_history.",
     "chat_not_found": "MAX does not know this chat_id. Take it from max_chats.",
@@ -201,6 +205,15 @@ def _title(chat, names, me) -> Optional[str]:
     return chat.get("title")
 
 
+def _revision(message) -> str:
+    """What a forward carries, as a sum: the text, and each attachment by kind and id (0.8.0, review)."""
+    attaches = [(str(_code(a.get("type"))), a.get("file_id") or a.get("photo_id") or a.get("video_id")
+                 or a.get("audio_id")) for a in all_attaches(message)]
+    inner = forwarded_of(message) or {}
+    body = json.dumps([message.get("text") or "", inner.get("text") or "", attaches], ensure_ascii=False, default=str)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
 def _quote(text) -> str:
     text = text or ""
     return text[:QUOTE_CHARS] + "…" if len(text) > QUOTE_CHARS else text
@@ -221,7 +234,7 @@ class _Draft:
     message_id: Optional[int] = None
     finished: Optional[float] = None
     kind: str = "send"                      # "send" | "forward" (0.8.0) | "story" (0.9.0)
-    source: Optional[tuple] = None          # a forward: (source chat, source message)
+    source: Optional[tuple] = None          # a forward: (source chat, source message, its revision)
     story: Optional[tuple] = None           # a story: (frozen picture, its sha256, link or None)
 
 
@@ -375,11 +388,11 @@ class Sender:
             return _fail("max_timeout")
         if target is None:
             return _fail("chat_not_found")
-        if source_chat is None or source is None:
+        if source_chat is None or source is None or _code(source.get("status")) == "REMOVED":
             return _fail("message_not_found")
         names[me.get("id")] = _name(me)
         draft = self._new_draft(session_key, chat_id, "", None, None, status, kind="forward",
-                                source=(source_chat_id, message_id))
+                                source=(source_chat_id, message_id, _revision(source)))
         inner = forwarded_of(source) or {}
         return {"ok": True, "status": "draft_ready", "draft_id": draft.draft_id, "expires_in": self._ttl,
                 "kind": "forward", "chat": self._chat_view(target, names, me),
@@ -451,7 +464,21 @@ class Sender:
         return await self._send(adapter, draft)
 
     async def _send(self, adapter, draft):
-        # No await from the state check in `send` to here: a parallel call already sees `started`.
+        # No await from the state check in `send` to here: a parallel call already sees `started` (or, for a
+        # forward, `checking`).
+        if draft.kind == "forward":
+            draft.state = "checking"
+            source_chat_id, message_id, revision = draft.source
+            try:
+                now = await asyncio.wait_for(adapter.get_message(source_chat_id, message_id), timeout=self._timeout)
+            except Exception as exc:
+                logger.warning("forward: the source was not read again (%s)", type(exc).__name__)
+                now = None
+            if now is None or _code(now.get("status")) == "REMOVED" or _revision(now) != revision:
+                draft.state = "prepared"
+                self._finish(draft, "cancelled", reason="source_changed")
+                return _fail("source_changed", draft_id=draft.draft_id)
+
         def track(state, message_id):
             draft.state = state
             if message_id is not None:
@@ -467,7 +494,7 @@ class Sender:
         await deliver(adapter, self._journal, draft.draft_id, chat_id=draft.chat_id, text=draft.text,
                       reply_to=draft.reply_to, canonical=draft.canonical, account_id=draft.account_id,
                       timeout=self._timeout, fields={"source": "tool"}, track=track,
-                      forward=draft.source if draft.kind == "forward" else None)
+                      forward=draft.source[:2] if draft.kind == "forward" else None)
         return self._answer(draft)
 
     async def outcome(self, args):
@@ -482,7 +509,7 @@ class Sender:
                 found["message_id"] = draft.message_id
         else:
             rec = self._journal.last(draft_id)
-            if rec is None:
+            if rec is None or rec.get("source") != "tool":  # the bridge's records are not the agent's
                 return _fail("draft_unknown")
             found = {"draft_id": draft_id, "state": rec["state"], "chat_id": rec.get("chat_id")}
             if "max_message_id" in rec:
