@@ -12,7 +12,11 @@ Contract with the core (`session.Connection`), see also `contract.py`:
   a file attachment: `file_url` (0.6.0).
 - Incoming messages: `on_message(model_dump())` with `chat_id`, each in its own task, so a handler
   that asks MAX for names does not wait inside PyMax's dispatch.
-- Edits, deletions, read marks and range deletions (opcode 140) go to the observer only (0.9.1).
+- Edits and deletions (0.10.0): `on_change(event)`, a plain call made inside PyMax's dispatch, so the
+  changes of one message reach the bridge in the order MAX sent them. An edit is
+  `{"kind": "edit", "message": model_dump() with chat_id}`; a deletion is
+  `{"kind": "delete", "chat_id", "message_ids", "ttl"}`, ids only: the deleted text never leaves here.
+- Edits, deletions, read marks and range deletions (opcode 140) also go to the observer (0.9.1).
 """
 import asyncio
 import importlib
@@ -102,9 +106,10 @@ def _is_revoked(exc) -> bool:
 
 
 class MaxAdapter:
-    def __init__(self, session_dir, *, on_message=None, on_disconnect, connect_timeout=60.0):
+    def __init__(self, session_dir, *, on_message=None, on_change=None, on_disconnect, connect_timeout=60.0):
         self._session_dir = Path(session_dir)
         self._on_message = on_message
+        self._on_change = on_change
         self._on_disconnect = on_disconnect
         self._connect_timeout = connect_timeout
         self._client = None
@@ -163,10 +168,15 @@ class MaxAdapter:
 
     async def _edited(self, message, *args):
         observe.observer.edit(own=self._own(message.sender))
+        if self._on_change is not None:
+            self._on_change({"kind": "edit", "message": {**message.model_dump(), "chat_id": message.chat_id}})
 
     async def _deleted(self, event, *args):
         own = None if event.message is None else self._own(event.message.sender)
         observe.observer.delete(own=own, ids=len(event.message_ids), ttl=event.ttl)
+        if self._on_change is not None:
+            self._on_change({"kind": "delete", "chat_id": event.chat_id, "message_ids": list(event.message_ids),
+                             "ttl": event.ttl})
 
     async def _read(self, event, *args):
         observe.observer.read(event.chat_id, own=self._own(event.user_id), mark=event.mark,

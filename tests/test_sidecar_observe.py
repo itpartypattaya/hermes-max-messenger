@@ -170,7 +170,8 @@ class AdapterEventsTest(LogCase):
 
         async def gone():
             pass
-        self.adapter = adapter_mod.MaxAdapter(tmp.name, on_disconnect=gone)
+        self.changes = []  # what reaches the bridge (0.10.0)
+        self.adapter = adapter_mod.MaxAdapter(tmp.name, on_disconnect=gone, on_change=self.changes.append)
         self.adapter._client = SimpleNamespace(me=SimpleNamespace(contact=SimpleNamespace(id=ME)))
 
     def message(self, sender, status):
@@ -194,6 +195,24 @@ class AdapterEventsTest(LogCase):
         event = self.Delete.model_validate({"chatId": CHAT, "messageIds": [MESSAGE, MESSAGE + 1], "ttl": True})
         asyncio.run(self.adapter._deleted(event, None))
         self.assertEqual(self.seen(), ["observe delete by=unknown ids=many ttl=yes"])
+
+    def test_an_edit_reaches_the_bridge_as_the_message_with_its_chat(self):
+        asyncio.run(self.adapter._edited(self.Message.model_validate(self.message(PEER, "EDITED")), None))
+        [change] = self.changes
+        self.assertEqual(change["kind"], "edit")
+        self.assertEqual((change["message"]["chat_id"], change["message"]["id"]), (CHAT, MESSAGE))
+        self.assertEqual((change["message"]["sender"], change["message"]["text"]), (PEER, SECRET))
+
+    def test_a_deletion_reaches_the_bridge_as_ids_only_without_the_deleted_text(self):
+        event = self.Delete.model_validate({"chatId": CHAT, "message": self.message(PEER, "REMOVED")})
+        asyncio.run(self.adapter._deleted(event, None))
+        self.assertEqual(self.changes, [{"kind": "delete", "chat_id": CHAT, "message_ids": [MESSAGE], "ttl": False}])
+
+    def test_a_deletion_of_several_messages_reaches_the_bridge_with_every_id(self):
+        event = self.Delete.model_validate({"chatId": CHAT, "messageIds": [MESSAGE, MESSAGE + 1], "ttl": True})
+        asyncio.run(self.adapter._deleted(event, None))
+        self.assertEqual(self.changes, [{"kind": "delete", "chat_id": CHAT, "message_ids": [MESSAGE, MESSAGE + 1],
+                                         "ttl": True}])
 
     def test_read_marks_of_the_other_person_and_of_the_account(self):
         observe.observer.sent(CHAT, T)

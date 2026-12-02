@@ -476,6 +476,12 @@ class TelegramWireFormatTest(unittest.TestCase):
         self.assertEqual(body["chat_id"], TG_CHAT)
         self.assertEqual(body["link_preview_options"], {"is_disabled": True})
 
+    def test_an_edited_post_stays_plain_text_without_link_previews(self):
+        body = telegram_mod.text_payload(TG_CHAT, 7001, "✏️ изменено в MAX https://x.example")
+        self.assertNotIn("parse_mode", body)
+        self.assertEqual((body["chat_id"], body["message_id"]), (TG_CHAT, 7001))
+        self.assertEqual(body["link_preview_options"], {"is_disabled": True})
+
     def test_telegram_errors_keep_the_code_and_the_pause(self):
         e = telegram_mod.error_from(429, {"ok": False, "error_code": 429, "parameters": {"retry_after": 7}})
         self.assertEqual((e.status, e.retry_after), (429, 7))

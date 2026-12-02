@@ -19,13 +19,14 @@ The plugin connects to MAX through [PyMax](https://pypi.org/project/maxapi-pytho
 unofficial third-party client library, and keeps that connection in a separate process (the
 sidecar), so neither PyMax nor its dependencies ever load into Hermes.
 
-**Status: 0.9.1, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
+**Status: 0.10.0, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
 checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
 preview and approval card of agent sends in Telegram, files and voice messages sent from a topic
 to MAX, photos and files from MAX posted as attachments (0.6.0; its links were checked by a spike),
-and everything of 0.7.0–0.9.0: downloads for the agent, `!удалить`, forwarding and stories.
+and everything of 0.7.0–0.10.0: downloads for the agent, `!удалить`, forwarding, stories, edits and
+deletions mirrored from MAX.
 0.5.2 is the first tagged release; earlier versions in the
 [changelog](CHANGELOG.md) were not tagged.
 
@@ -291,6 +292,30 @@ turned off or moved meanwhile deletes nothing. Allowed: `allowed_user_ids` (who 
 deletes once. Not in the group layout: there the hook cannot tell your own reply from any other
 message.
 
+### Edits and deletions in MAX (0.10.0)
+When a person edits a message in MAX, the bridge changes its post in place: the head line stays, under
+it comes "✏️ изменено в MAX" and then the new text (or the new caption of a photo or file). A voice
+message is not changed: its caption holds the summary. A message still waiting in the queue is changed
+there and goes out already edited.
+
+When a person deletes a message in MAX, the bridge takes its post back: a post younger than 48 hours
+is deleted (Telegram lets a bot delete its own posts that long), an older one, or one Telegram refuses
+to delete, has its text replaced with "🗑 Удалено в MAX" (a photo, file or voice message keeps its
+attachment and only its caption becomes that line: Telegram does not let a bot remove an attachment
+from a post). A message still waiting in the queue is never
+posted; one deleted while its post is on its way is deleted right after. After the sidecar was down,
+messages MAX already marks deleted are not posted. The deleted text is never logged or kept: only the
+ids reach the bridge.
+
+Not changed: posts of 0.9.1 and earlier (how they went is not known: deletion still marks them),
+messages of a hidden sender, and messages that went only into a summary post. A short Telegram pause
+(up to 10 s) is waited out once; a longer one, or any other failure, leaves the post as it is, with a
+line in the sidecar log, and the change is not tried again (MAX sends it once). Edits and deletions made
+while the sidecar was down are not carried over to posts already in the topic, and an edit or deletion
+made within a moment of the message itself (while the bridge still asks MAX for the sender's name) can
+be missed. Not checked live yet: whether a `WebClient` session gets edits and deletions of the other person
+at all (the 0.9.1 observer shows it).
+
 ### Voice summaries
 With `voice_summary.enabled: true` (both layouts), a voice message of `min_seconds` or more, once
 posted, gets two lines in its caption, so you can decide whether to listen now: `🤖 О чём: …` and
@@ -354,8 +379,7 @@ bridge:
   a `max_*` tool, or within about an hour from the gateway's idle task.
 - Bridge posts are remembered for 90 days; in the group layout, a reply to an older post goes the
   usual Hermes way.
-- Edits and deletions are not mirrored. Muted MAX chats are mirrored too: PyMax does not report
-  muting.
+- Muted MAX chats are mirrored too: PyMax does not report muting.
 - The bridge's own messages are in Russian.
 - Disabling or removing the plugin does **not** stop the sidecar: the bridge keeps posting until you
   run `hermes max-messenger stop`. To roll back from 0.5 to 0.4, set `enabled: false` first: a 0.4
@@ -473,8 +497,7 @@ What is not protected:
 ## Not in this version
 - Agent tools: sending files, downloading videos and voice messages, deleting by the agent, search,
   video stories, removing a story; sending from CLI, TUI or Desktop. `!удалить` in the group layout.
-- Bridge: mirroring edits and deletions (0.9.1 only notes in the sidecar log that MAX sent them);
-  albums and videos from MAX as real attachments (they come as marks); sending stickers, round videos,
+- Bridge: the "read" mark in MAX after a reply, and 👀 on a read reply; albums and videos from MAX as real attachments (they come as marks); sending stickers, round videos,
   GIFs, contacts, locations, polls or albums to MAX.
 - Several MAX accounts per profile; Windows.
 

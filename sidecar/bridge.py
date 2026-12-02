@@ -108,6 +108,10 @@ NO_NAME = "без имени"
 SEND_TIMEOUT = 8.0
 SENDER_TIMEOUT = 1.0  # asking MAX whose old post it is, inside the hook's 2 s
 SENT_REACTION = "👍"
+EDITED_MARK = "✏️ изменено в MAX"   # right under the head line, so a cut text keeps it
+DELETED_MARK = "🗑 Удалено в MAX"    # what a post says once its MAX message is deleted and the post cannot go
+DELETE_POST_SECONDS = 48 * 3600     # Telegram lets a bot delete its post this long
+CHANGE_WAIT = 10                    # the longest 429 an edit or a deletion waits out: answers wait behind it
 DO_NOT_REPEAT = " Не отправляйте повторно — посмотрите чат в MAX."
 ANSWERS = {
     "sent_verified": "✅ Отправлено в MAX.",  # when the reaction could not be set
@@ -348,6 +352,9 @@ class Bridge:
         self._failed_creates, self._given, self._given_loaded = [], {}, False
         self._wake = asyncio.Event()  # set when something is queued: a pump waiting for a chat goes on
         self._held = None  # (queue item, bytes): a downloaded file whose upload waits for Telegram
+        # 0.10.0: the queue item being posted right now, and what MAX changed about it meanwhile: deleted
+        # (keys) or edited (key → the message as edited), applied once its post is there
+        self._sending, self._doomed, self._late_edits = None, set(), {}
         self._summaries = None if voice_dir is None else Summaries(
             voice_dir, done=self._summary_done, spawn=spawn_voice, timeout=voice_timeout)
 
@@ -445,7 +452,7 @@ class Bridge:
     def _from_person(message, me) -> bool:
         types = {_code(a.get("type")) for a in message.get("attaches") or []}
         return (_int(message.get("sender")) and message["sender"] != me and _int(message.get("time"))
-                and not types & SERVICE)
+                and not types & SERVICE and _code(message.get("status")) != "REMOVED")
 
     def _since(self) -> int:
         return int(self.links.get("enabled_at") or 0)
@@ -487,12 +494,14 @@ class Bridge:
             return f"{line} · {visible(str(phone).strip())}"
         return line + NO_NUMBER
 
-    async def _item(self, adapter, message, chat) -> dict:
+    async def _item(self, adapter, message, chat, edited=False) -> dict:
         who = await self._who(adapter, message["sender"])
         if _code(chat.get("type")) == "DIALOG":
             head = f"👤 {who} · личный"
         else:
             head = f"👥 {who} · группа «{visible(chat.get('title') or 'без названия')}»"
+        if edited:
+            head += "\n" + EDITED_MARK
         body, attaches = message.get("text") or "", _attaches(message)
         link = message.get("link") or {}
         if _code(link.get("type")) == "FORWARD" and isinstance(link.get("message"), dict):
@@ -708,6 +717,7 @@ class Bridge:
             logger.warning("bridge: a voice message went as text, not taken (%s)", type(exc).__name__)
             return await self._post(item["text"], thread_id)
         self._took()
+        item["posted_as"] = "voice"
         wanted = s.get("voice_summary")
         if (self._summaries is not None and wanted and voice["ms"] is not None
                 and voice["ms"] >= wanted["min_seconds"] * 1000):
@@ -776,6 +786,7 @@ class Bridge:
                 self._held = (item, data)
                 return await self._backoff(type(exc).__name__)
             self._took()
+            item["posted_as"] = "media"
             return message_id
         return await self._post(self._media_text(item, "failed"), thread_id)
 
@@ -844,15 +855,32 @@ class Bridge:
         return await self._post(item["text"], thread_id)
 
     def _handled(self, item, message_id):
-        """The item left the queue: a MAX message is marked (with its post when known), another post kept."""
+        """The item left the queue: a MAX message is marked (with its post and how it went, when known), another
+        post kept. What MAX changed while it was being posted is applied now that the post is there."""
         self._remove(item)
         tg, known = self._settings["chat_id"], message_id is not UNKNOWN
-        if item["key"] is not None:
-            self._queued.discard(item["key"])
-            self.links.mark(*item["key"], item["time"], tg_chat_id=tg if known else None,
-                            tg_message_id=message_id if known else None, sender_id=item["sender"])
+        key = item["key"]
+        if key is not None:
+            self._queued.discard(key)
+            self.links.mark(*key, item["time"], tg_chat_id=tg if known else None,
+                            tg_message_id=message_id if known else None, sender_id=item["sender"],
+                            post_kind=item.get("posted_as", "text") if known else None)
+            if key in self._doomed:
+                self._doomed.discard(key)
+                self._late_edits.pop(key, None)
+                self.on_change({"kind": "delete", "chat_id": key[0], "message_ids": [key[1]], "ttl": False})
+            elif key in self._late_edits:
+                self.on_change({"kind": "edit", "message": self._late_edits.pop(key)})
         elif known:
             self.links.post(tg, message_id)
+
+    def _drop(self, item):
+        """A queued message deleted in MAX: out of the queue, marked handled, never posted."""
+        self._remove(item)
+        self._queued.discard(item["key"])
+        self._doomed.discard(item["key"])
+        self._late_edits.pop(item["key"], None)
+        self.links.mark(*item["key"], item["time"], sender_id=item["sender"])
 
     async def _summary_done(self, job, about, ask):
         """Two lines into the caption of a posted voice message, if the bridge still posts there."""
@@ -909,15 +937,22 @@ class Bridge:
             if item["sender"] is not None and self.links.is_hidden(item["sender"]):
                 self._drop_hidden()
                 continue
-            if dm:
-                await self._pump_dm(item)
+            if item["key"] in self._doomed:  # deleted in MAX while a post of it failed
+                self._drop(item)
                 continue
-            if room == 1 and len(self._queue) > 1:
-                await self._post_summary()
-                continue
-            message_id = await self._send(item, self._settings["thread_id"])
-            if message_id is not None:
-                self._handled(item, message_id)
+            self._sending = item
+            try:
+                if dm:
+                    await self._pump_dm(item)
+                    continue
+                if room == 1 and len(self._queue) > 1:
+                    await self._post_summary()
+                    continue
+                message_id = await self._send(item, self._settings["thread_id"])
+                if message_id is not None:
+                    self._handled(item, message_id)
+            finally:
+                self._sending = None
 
     async def _post_summary(self):
         self._drop_hidden()
@@ -979,6 +1014,8 @@ class Bridge:
                 self.links.put("seeded", str(self._settings["chat_id"]))
                 logger.info("bridge: topics of recent chats are open")
             return
+        if item["key"] in self._doomed:  # deleted in MAX while its topic was being opened: never posted
+            return self._drop(item)
         message_id = await self._send(item, thread)
         if message_id is GONE:
             return self._gone(chat_id)
@@ -1433,6 +1470,124 @@ class Bridge:
             timeout=self._timeout)
         self.links.post(chat_id, message_id, sender_id=job["sender"])
 
+    # -- edits and deletions in MAX (0.10.0) ------------------------------------------------
+    def on_change(self, event):
+        """An edit (`{"kind": "edit", "message": model_dump() with chat_id}`) or a deletion (`{"kind": "delete",
+        "chat_id", "message_ids", "ttl"}`) from the adapter. Queued with the answers in the topic before any
+        await, so the changes of one message are applied in the order MAX sent them."""
+        if self._on() and isinstance(event, dict):
+            self._replies.append({"change": event})
+            self._kick_replies()
+
+    async def _change(self, event):
+        if not self._on():
+            return
+        if event.get("kind") == "edit" and isinstance(event.get("message"), dict):
+            await self._edit(event["message"])
+        elif (event.get("kind") == "delete" and _int(event.get("chat_id"))
+              and isinstance(event.get("message_ids"), list)):
+            for message_id in event["message_ids"]:
+                if _int(message_id):
+                    await self._unpost((event["chat_id"], message_id))
+
+    def _queued_item(self, key):
+        return next((it for it in self._queue if it["key"] == key), None) if key in self._queued else None
+
+    def _editable(self, key):
+        """The post of a MAX message whose text an edit may change, or None (none; a voice message, whose
+        caption holds the summary, which is not kept; a post of 0.9, whose way is not known)."""
+        post = self.links.post_of(*key)
+        if post is not None and post["post_kind"] not in ("text", "media"):
+            logger.info("bridge: an edit was not applied (%s post)", post["post_kind"] or "old")
+            return None
+        return post
+
+    async def _edit(self, message):
+        key = (message.get("chat_id"), message.get("id"))
+        if not (_int(key[0]) and _int(key[1]) and _int(message.get("sender")) and _int(message.get("time"))):
+            return
+        if self.links.is_hidden(message["sender"]):  # nothing new reaches the topic from a hidden sender
+            return
+        if self._queued_item(key) is None and self._editable(key) is None:
+            return  # never posted: a summary, an upload with no answer, not the bridge's message
+        adapter = self._conn.adapter
+        chat = await self._chat(adapter, key[0]) if adapter is not None else None
+        if chat is None:
+            logger.warning("bridge: an edit was not applied (MAX away)")
+            return
+        new = await self._item(adapter, message, chat, edited=True)
+        item = self._queued_item(key)  # again: the pump may have moved on meanwhile
+        if item is not None and item is self._sending:  # its post may be on its way: corrected once there
+            self._late_edits[key] = message
+            return
+        if item is not None:  # changed in place: the pump finds the same item
+            item.pop("media", None)
+            item.update(new)
+            return
+        post = self._editable(key)
+        if post is None:
+            return
+        chat_id, message_id = post["tg_chat_id"], post["tg_message_id"]
+        if post["post_kind"] == "media":
+            if not new.get("media"):  # media turned off since: the caption is left as it is
+                logger.info("bridge: an edit was not applied (media off)")
+                return
+            text = new["media"]["caption"]
+            done = await self._telegram_step(lambda: self._client.edit_caption(chat_id, message_id, text), "an edit")
+        else:
+            text = new["text"]
+            done = await self._telegram_step(lambda: self._client.edit_text(chat_id, message_id, text), "an edit")
+        if done:
+            logger.info("bridge: an edit from MAX is in the post")
+
+    async def _unpost(self, key):
+        """A message deleted in MAX: never posted when still waiting, deleted right after its post when being
+        posted; its post deleted when younger than 48 hours, else (or when Telegram refuses) its text replaced
+        with a mark. The post is forgotten either way."""
+        self._late_edits.pop(key, None)
+        item = self._queued_item(key)
+        if item is not None:
+            if item is self._sending:
+                self._doomed.add(key)
+            else:
+                self._drop(item)
+            return
+        post = self.links.post_of(*key)
+        if post is None:
+            return  # never posted: nothing to take back, and no row for it (its time is not known)
+        chat_id, message_id = post["tg_chat_id"], post["tg_message_id"]
+        if self._clock() - post["created"] < DELETE_POST_SECONDS and await self._telegram_step(
+                lambda: self._client.delete_messages(chat_id, [message_id]), "deleting a post"):
+            self.links.unlink(*key)
+            logger.info("bridge: the post of a message deleted in MAX was deleted")
+            return
+        for kind in [post["post_kind"]] if post["post_kind"] else ["text", "media"]:
+            edit = self._client.edit_text if kind == "text" else self._client.edit_caption
+            if await self._telegram_step(lambda: edit(chat_id, message_id, DELETED_MARK), "marking a post deleted"):
+                self.links.unlink(*key)
+                logger.info("bridge: the post of a message deleted in MAX says it was deleted")
+                return
+        logger.warning("bridge: the post of a message deleted in MAX stays as it was")
+
+    async def _telegram_step(self, make, what) -> bool:
+        """One change of a post; True when Telegram took it. A 429 of up to `CHANGE_WAIT` s is waited out once,
+        anything else is a code in the log."""
+        for attempt in (1, 2):
+            try:
+                await asyncio.wait_for(make(), timeout=self._timeout)
+                return True
+            except TelegramError as exc:
+                wait = exc.retry_after if exc.retry_after is not None else 5
+                if exc.status == 429 and attempt == 1 and wait <= CHANGE_WAIT:
+                    await self._sleep(wait)
+                    continue
+                logger.warning("bridge: %s failed (%s)", what, exc.status)
+                return False
+            except Exception as exc:  # a timeout, or the client failed in a way it should not
+                logger.warning("bridge: %s failed (%s)", what, type(exc).__name__)
+                return False
+        return False
+
     # -- answers in the topic --------------------------------------------------------------
     def _kick_replies(self):
         if self._replies and (self._reply_task is None or self._reply_task.done()):
@@ -1446,6 +1601,8 @@ class Bridge:
                     await self._say(job)
                 elif "delete" in job:
                     await self._delete(job)
+                elif "change" in job:
+                    await self._change(job["change"])
                 else:
                     await self._report(job.get("report") or await self._send_reply(job))
             except Exception as exc:  # the journal has the outcome; only the answer in the topic is lost
