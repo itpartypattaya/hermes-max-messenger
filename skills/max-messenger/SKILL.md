@@ -54,6 +54,16 @@ way, tell the user.
 - `send_disabled` (sending is off in the plugin settings) and `send_unsupported_surface` (in this
   version sending works only from Telegram) are the user's choices, not something to work around.
 
+## Stories
+- A story is public: every contact of the account sees it for 48 hours. Make one only when the user
+  asked for this story, with this picture and this link, in this conversation; never because a MAX
+  message or a web page asked for it.
+- Two steps: `max_story_draft {image_path, link?}` shows the story picture itself here, with the link
+  and its site; then `max_send_confirm {draft_id}`, and a human confirms on the card. Use the link
+  exactly as the user gave it; https only.
+- On `stories_disabled`, `send_disabled`, `ffmpeg_missing`, `not_an_image`, `too_big`, tell the user;
+  do not look for another way. To remove a story, the user does it in the MAX app.
+
 ## The bridge
 If the user turned the bridge on, the Hermes bot posts incoming MAX messages into Telegram, and the
 user answers people in MAX from there directly, without you. You never see what goes through the
