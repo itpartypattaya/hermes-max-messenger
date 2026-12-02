@@ -8,7 +8,8 @@ Contract with the core (`session.Connection`), see also `contract.py`:
   calls `on_disconnect()` once, in its own task. PyMax does not reconnect (`reconnect=False`):
   the core does, restore-only, with its own pauses.
 - Reading (`fetch_chats`, `fetch_history`, `users`) returns `model_dump()` dicts; the core picks
-  the fields. Sending: `chat`, `get_message`, `send_message`, `canonical` (plan step 7).
+  the fields. Sending: `chat`, `get_message`, `send_message`, `canonical` (plan step 7). The link of
+  a file attachment: `file_url` (0.6.0).
 - Incoming messages: `on_message(model_dump())` with `chat_id`, each in its own task, so a handler
   that asks MAX for names does not wait inside PyMax's dispatch.
 """
@@ -132,6 +133,12 @@ class MaxAdapter:
     async def get_message(self, chat_id, message_id):
         message = await self._client.get_message(chat_id, message_id)
         return message.model_dump() if message is not None else None
+
+    async def file_url(self, chat_id, message_id, file_id):
+        """`{"url", "unsafe"}` of a file attachment (0.6.0), or None when MAX gives none. The URL is signed
+        and lives a day (checked live 02.12.2026); for a forwarded file the ids of the outer message work."""
+        found = await self._client.get_file_by_id(chat_id, message_id, file_id)
+        return None if found is None else {"url": found.url, "unsafe": found.unsafe}
 
     async def send_message(self, chat_id, text, reply_to=None, attachment=None) -> dict:
         """Hands the original text to PyMax, which formats markdown itself. An error answer of the

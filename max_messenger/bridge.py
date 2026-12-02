@@ -10,6 +10,10 @@ The token is read from Hermes secrets in the gateway and goes only to the sideca
 Voice summaries (`bridge.voice_summary`): the sidecar runs `hermes max-messenger voice-summary` for a
 long voice message, so it gets the path of `hermes` and the Hermes home of this gateway with the
 settings: the short process then uses this profile's speech-to-text, model and keys.
+
+Photos and files (`bridge.media`, 0.6.0): off unless the owner turns them on, since then files of other
+people land in the cloud of Telegram (in the group layout, before every member). The sidecar gets the
+size limit in bytes.
 """
 import logging
 import shutil
@@ -23,6 +27,7 @@ from . import client, gate
 EVERY = 600.0
 CALL_TIMEOUT = 2.0
 VOICE_MIN_SECONDS = 60
+MEDIA_MB, MEDIA_MAX_MB = 20, 50  # a bot uploads files up to 50 MB
 TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
 logger = logging.getLogger("max_messenger.bridge")
 
@@ -48,6 +53,15 @@ def voice_settings(node) -> dict:
     hermes = node.get("hermes")
     return {"min_seconds": minimum if type(minimum) is int and minimum > 0 else VOICE_MIN_SECONDS,  # noqa: E721
             "hermes": hermes.strip() if isinstance(hermes, str) and hermes.strip() else None}
+
+
+def media_settings(node) -> dict:
+    """`bridge.media`: None unless `enabled` is a real true; `max_mb` a whole number from 1 to 50, else 20."""
+    node = node if isinstance(node, dict) else {}
+    if node.get("enabled") is not True:
+        return None
+    size = node.get("max_mb")
+    return {"max_mb": size if type(size) is int and 0 < size <= MEDIA_MAX_MB else MEDIA_MB}  # noqa: E721
 
 
 def find_hermes(override=None):
@@ -90,7 +104,8 @@ def settings(get_config) -> dict:
             # who may hide and show senders (`!скрыть`): these, and everyone who may write to MAX
             "moderator_ids": allowed | gate.ids(node.get("moderator_ids", [])),
             "contact_phone": node.get("contact_phone") is True,
-            "voice_summary": voice_settings(node.get("voice_summary"))}
+            "voice_summary": voice_settings(node.get("voice_summary")),
+            "media": media_settings(node.get("media"))}
 
 
 def hermes_secret(name):
@@ -128,6 +143,8 @@ class Sync:
                 "group_ids": s["group_ids"], "contact_phone": s["contact_phone"], "token": token.strip()}
         if s["layout"] == "dm":
             del args["thread_id"]
+        if s["media"]:
+            args["media"] = {"max_bytes": s["media"]["max_mb"] * 1024 * 1024}
         voice = s["voice_summary"]
         if voice:
             hermes, home = self._find_hermes(voice["hermes"]), self._get_home()

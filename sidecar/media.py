@@ -1,7 +1,9 @@
-"""Downloading a MAX voice file for the bridge, into memory, with a hard limit.
+"""Downloading a MAX voice message, photo or file for the bridge, into memory, with a hard limit.
 
 Checked live on PyMax 2.5.0 (01.12.2026): a voice message is OGG/Opus, about 2.6 KB a second, behind
 a signed https URL (`expires`, `signatureToken`) that answers without cookies and without redirects.
+Photos and files (02.12.2026): the same kind of URL (`i.oneme.ru`, `fd.oneme.ru`; `expires` about a
+day ahead, also for old messages read again), with `Content-Length`; a photo is the original, as WebP.
 The URL is a secret while it lives: nothing here logs it, and a failure carries only a short code
 (`MediaError.code`), never the text of the underlying exception, which may quote the URL.
 
@@ -35,17 +37,16 @@ async def _read(url, limit, session_factory):
             size = response.headers.get("Content-Length")
             if size is not None and size.isdigit() and int(size) > limit:
                 raise MediaError("too_big")
-            out, total = [], 0
+            out = bytearray()  # grows in place: no list of chunks plus a joined copy (twice the file)
             async for chunk in response.content.iter_chunked(CHUNK):
-                total += len(chunk)
-                if total > limit:
+                if len(out) + len(chunk) > limit:
                     raise MediaError("too_big")
-                out.append(chunk)
-            return b"".join(out)
+                out += chunk
+            return out
 
 
-async def fetch(url, *, limit: int = LIMIT, timeout: float = TIMEOUT, session_factory=None) -> bytes:
-    """The whole file at `url`, or `MediaError`."""
+async def fetch(url, *, limit: int = LIMIT, timeout: float = TIMEOUT, session_factory=None) -> bytearray:
+    """The whole file at `url` (held once in memory), or `MediaError`."""
     parts = urlsplit(url) if isinstance(url, str) else None
     if parts is None or parts.scheme != "https" or not parts.hostname:
         raise MediaError("not_https")
@@ -55,6 +56,15 @@ async def fetch(url, *, limit: int = LIMIT, timeout: float = TIMEOUT, session_fa
         raise
     except Exception as exc:  # network, timeout, TLS: the text may quote the URL, keep only the type
         raise MediaError(type(exc).__name__) from None
+
+
+def photo_name(data) -> str:
+    """A file name for a photo, from its first bytes: MAX serves WebP (checked live 02.12.2026)."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "photo.webp"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "photo.png"
+    return "photo.jpg"
 
 
 def ogg_seconds(data: bytes):

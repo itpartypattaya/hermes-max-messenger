@@ -22,6 +22,16 @@ What goes to the topic:
 - a voice message of `voice_summary.min_seconds` or more, once posted, gets two lines about it in its
   caption ("🤖 О чём" / "👉 Итог") from a short Hermes process (`voice_summary.py`), when the plugin
   turned that on; until then, or when it fails, the caption stays as it was;
+- with `media` on (0.6.0; the plugin sends it only when the owner turned it on): a message with one photo
+  or one file as a Telegram photo or document (under its own name, made safe), the same first line and
+  its text as the caption. The file link is asked of MAX right before the upload, never when queued (a
+  photo's link comes with the message and lives about a day; one that answers 403/404/410 is asked for
+  once more: a file's link anew, a photo's message read again). A file MAX marks `unsafe` is never
+  downloaded, nor one over `max_bytes`; those, a failed download, and an attachment Telegram does not
+  take in any form (a photo it refuses goes as a document first) are posted as text saying what it was
+  and to open it in MAX. Telegram not reached or 5xx: the queue waits, the attachment goes later. An
+  upload with no answer in time may have landed: nothing more is posted for it (no second post), the
+  message counts as handled. Several photos or files in one message, videos and stickers stay marks;
 - a contact as its name, plus its phone number only with `contact_phone` (the owner's choice; MAX
   puts the number into the attachment itself); the vCard never;
 - at most `per_minute` posts a rolling minute: when one post is left and more wait, they go out as
@@ -56,12 +66,14 @@ The log holds codes and counts only: no token, text, name, number, file URL or i
 """
 import asyncio
 import logging
+import os
 import time
+import unicodedata
 from collections import deque
 
 from .contract import TelegramError
 from .media import fetch as fetch_file
-from .media import ogg_seconds
+from .media import ogg_seconds, photo_name
 from .send import deliver
 from .text import cut_utf16, utf16_len, visible
 from .voice_summary import TIMEOUT as VOICE_TIMEOUT, Summaries
@@ -141,6 +153,21 @@ CREATE_STREAK = 3          # chats in a row whose topic cannot be made: the brid
 FILE_LIMIT = 20 * 1024 * 1024  # what a bot may fetch from Telegram
 FILE_KINDS = {"photo", "document", "video", "voice", "audio"}
 SAY_FIELDS = ("tg_chat_id", "thread_id", "tg_message_id")
+# photos and files from MAX as attachments (0.6.0)
+MEDIA_KINDS = {"PHOTO": "photo", "FILE": "document"}
+MEDIA_MAX = 50 * 1024 * 1024   # what a bot may upload
+PHOTO_LIMIT = 10 * 1024 * 1024  # what Telegram takes as a photo; a bigger one goes as a document
+FETCH_TIMEOUT = 60.0           # fetching one photo or file from MAX
+UPLOAD_TIMEOUT = 130.0         # the client's own limit for an upload (120 s) and a margin
+EXPIRED = {403, 404, 410}      # a link that may have run out: asked for once more
+NAME_LIMIT = 128
+PHOTO_AS_TEXT = {"failed": "[фото — сюда не загрузилось, смотрите в MAX]",
+                 "too_big": "[фото больше {limit} — смотрите в MAX]"}
+FILE_AS_TEXT = {"failed": "[файл «{name}»{size} — сюда не загрузился, откройте в MAX]",
+                "too_big": "[файл «{name}»{size} — больше {limit}, откройте в MAX]",
+                "unsafe": "[⚠️ файл «{name}»{size} — MAX считает его опасным, сюда не загружен. Откройте в MAX, "
+                          "только если доверяете отправителю]"}
+UNKNOWN = object()          # an upload with no answer in time: the post may be there, nothing more goes
 NO_CARD = object()          # a topic without a card: a group
 GONE = object()            # Telegram refused a post to a topic, or making a topic (400/404)
 
@@ -181,6 +208,42 @@ def _fit(lines, limit):
     return text
 
 
+def _size(n) -> str:
+    if n < 1024 * 1024:
+        return f"{max(1, round(n / 1024))} КБ"
+    mb = n / (1024 * 1024)
+    return (f"{mb:.1f}".replace(".", ",") if mb < 10 else str(round(mb))) + " МБ"
+
+
+def _file_name(name) -> str:
+    """A file name of another person for Telegram: no path and no control, format (a bidi override could
+    show `…fdp.exe` as a PDF) or line separator characters; at most `NAME_LIMIT`, its extension kept."""
+    clean = "".join(c for c in name if c not in "/\\" and unicodedata.category(c)[0] != "C"
+                    and unicodedata.category(c) not in ("Zl", "Zp")).strip() if isinstance(name, str) else ""
+    if len(clean) > NAME_LIMIT:
+        root, ext = os.path.splitext(clean)
+        ext = ext[:16]
+        clean = root[:NAME_LIMIT - len(ext)] + ext
+    return clean or "file"
+
+
+def _attaches(message) -> list:
+    """The attachments of a message and of the message it forwards."""
+    out = list(message.get("attaches") or [])
+    link = message.get("link") or {}
+    if _code(link.get("type")) == "FORWARD" and isinstance(link.get("message"), dict):
+        out += link["message"].get("attaches") or []
+    return out
+
+
+def _media(value):
+    """The media settings as the plugin sends them: None (off), a valid dict, or False (invalid)."""
+    if value is None:
+        return None
+    size = value.get("max_bytes") if isinstance(value, dict) else None
+    return {"max_bytes": size} if _int(size) and 0 < size <= MEDIA_MAX else False
+
+
 def _voice_summary(value):
     """The summary settings as the plugin sends them: None (off), a valid dict, or False (invalid)."""
     if value is None:
@@ -211,11 +274,12 @@ def _parse(args, layout="topic"):
         return None
     if not isinstance(token, str) or not 0 < len(token) <= 256 or any(c.isspace() for c in token):
         return None
-    voice_summary = _voice_summary(args.get("voice_summary"))
-    if voice_summary is False:
+    voice_summary, media = _voice_summary(args.get("voice_summary")), _media(args.get("media"))
+    if voice_summary is False or media is False:
         return None
     return {"enabled": True, "layout": layout, "chat_id": chat_id, "thread_id": thread_id,
-            "group_ids": sorted(set(groups)), "contact_phone": contact_phone, "voice_summary": voice_summary}, token
+            "group_ids": sorted(set(groups)), "contact_phone": contact_phone, "voice_summary": voice_summary,
+            "media": media}, token
 
 
 class Bridge:
@@ -285,7 +349,8 @@ class Bridge:
                     "hint": "Bridge settings: enabled (bool); when on, an integer chat_id (negative: a group "
                             "with thread_id, integer or null; positive, through bridge_configure_dm: a direct "
                             "chat, no thread_id), group_ids (integers), contact_phone (bool, optional), "
-                            "voice_summary (min_seconds, hermes, hermes_home; optional) and the bot token."}
+                            "voice_summary (min_seconds, hermes, hermes_home; optional), media (max_bytes, "
+                            "1 to 50 MB; optional) and the bot token."}
         settings, token = parsed
         was_on = self._on()
         old = self._settings or {}
@@ -395,17 +460,36 @@ class Bridge:
             head = f"👤 {who} · личный"
         else:
             head = f"👥 {who} · группа «{visible(chat.get('title') or 'без названия')}»"
-        body, attaches = message.get("text") or "", list(message.get("attaches") or [])
+        body, attaches = message.get("text") or "", _attaches(message)
         link = message.get("link") or {}
         if _code(link.get("type")) == "FORWARD" and isinstance(link.get("message"), dict):
             body = "[пересланное] " + (link["message"].get("text") or "")
-            attaches += link["message"].get("attaches") or []
         voice = next((a for a in attaches if _code(a.get("type")) == "AUDIO" and isinstance(a.get("url"), str)), None)
+        media = None
+        found = [a for a in attaches if _code(a.get("type")) in MEDIA_KINDS]
+        if voice is None and self._settings.get("media") and len(found) == 1:  # several: an album, marks
+            one = found[0]
+            if (isinstance(one.get("base_url"), str) if _code(one.get("type")) == "PHOTO"
+                    else _int(one.get("file_id"))):
+                media = one
         contacts = [self._contact(a) for a in attaches if _code(a.get("type")) == "CONTACT"]
         marks = " ".join(MARKS.get(_code(a.get("type")), "[вложение]") for a in attaches
-                         if a is not voice and _code(a.get("type")) not in NOT_SHOWN | {"CONTACT"})
+                         if a is not voice and a is not media and _code(a.get("type")) not in NOT_SHOWN | {"CONTACT"})
         item = {"key": (chat["id"], message["id"]), "chat": chat["id"], "time": message["time"], "who": who,
                 "sender": message["sender"], "voice": None}
+        if media is not None:
+            lines = [head, body, *contacts, marks]
+            item["media"] = {"kind": MEDIA_KINDS[_code(media.get("type"))], "ids": item["key"], "lines": lines,
+                             "caption": _fit(lines, LIMIT_CAPTION)}
+            if item["media"]["kind"] == "photo":
+                item["media"].update(url=media["base_url"], photo_id=media.get("photo_id"))
+            else:
+                item["media"].update(file_id=media["file_id"], size=media.get("size"), name=media.get("name"),
+                                     filename=_file_name(media.get("name")))
+            # what goes if media is turned off before its turn: the marks, as without media
+            plain = " ".join(p for p in (marks, MARKS[_code(media.get("type"))]) if p)
+            item["text"] = _fit([head, body, *contacts, plain], LIMIT_UTF16)
+            return item
         if voice is None:
             item["text"] = _fit([head, body, *contacts, marks], LIMIT_UTF16)
             return item
@@ -599,6 +683,131 @@ class Bridge:
                 logger.warning("bridge: no voice summary, too many wait")
         return message_id
 
+    def _media_text(self, item, why) -> str:
+        """The text version of a photo or file post: what it was, why it is not here, where to open it."""
+        media, limit = item["media"], _size((self._settings.get("media") or {}).get("max_bytes") or MEDIA_MAX)
+        if media["kind"] == "photo":
+            mark = PHOTO_AS_TEXT[why].format(limit=limit)
+        else:
+            name = cut_utf16(visible(media["name"]), 80) if isinstance(media["name"], str) and media["name"] else NO_NAME
+            size = f", {_size(media['size'])}" if _int(media["size"]) and media["size"] >= 0 else ""
+            mark = FILE_AS_TEXT[why].format(name=name, size=size, limit=limit)
+        return _fit([*media["lines"], mark], LIMIT_UTF16)
+
+    async def _post_media(self, item, thread_id):
+        """The photo or file itself, else its text version (unsafe, too big, not fetched, or not taken by
+        Telegram as a photo nor as a document). Telegram not reached or 5xx: None, the queue waits. An
+        upload with no answer in time: `UNKNOWN`, nothing more is posted for it."""
+        media, s = item["media"], self._settings
+        data, why = await self._media_data(media, s["media"]["max_bytes"])
+        if data is None:
+            logger.warning("bridge: a %s went as text (%s)", media["kind"], why)
+            return await self._post(self._media_text(item, why), thread_id)
+        ways = ("photo", "document") if media["kind"] == "photo" and len(data) <= PHOTO_LIMIT else ("document",)
+        for way in ways:
+            try:
+                if way == "photo":
+                    call = self._client.send_photo(s["chat_id"], data, media["caption"], thread_id=thread_id)
+                else:
+                    call = self._client.send_document(s["chat_id"], data, media.get("filename") or photo_name(data),
+                                                      media["caption"], thread_id=thread_id)
+                message_id = await asyncio.wait_for(call, timeout=UPLOAD_TIMEOUT)
+            except TelegramError as exc:
+                if exc.status == 429:
+                    logger.warning("bridge: telegram asked to wait %s s", exc.retry_after)
+                    await self._sleep(exc.retry_after if exc.retry_after is not None else 5)
+                    return None
+                if exc.timed_out:
+                    logger.warning("bridge: a %s upload got no answer in time; not posted again", way)
+                    return UNKNOWN
+                if exc.status is None or exc.status >= 500:
+                    return await self._backoff(exc.status)
+                logger.warning("bridge: telegram did not take a %s (%s)", way, exc.status)
+                continue
+            except asyncio.TimeoutError:
+                logger.warning("bridge: a %s upload got no answer in time; not posted again", way)
+                return UNKNOWN
+            except Exception as exc:  # the client failed in a way it should not
+                return await self._backoff(type(exc).__name__)
+            self._took()
+            return message_id
+        return await self._post(self._media_text(item, "failed"), thread_id)
+
+    async def _media_data(self, media, limit):
+        """(the bytes, None) or (None, why: `unsafe`, `too_big`, `failed`)."""
+        if media["kind"] == "document" and _int(media["size"]) and media["size"] > limit:
+            return None, "too_big"
+        url = media.get("url")
+        for attempt in (1, 2):
+            if media["kind"] == "document":
+                link = await self._file_link(media)
+                if link is None:
+                    return None, "failed"
+                if link["unsafe"] is not False:
+                    return None, "unsafe"
+                url = link["url"]
+            elif attempt == 2:
+                url = await self._photo_again(media)
+                if url is None:
+                    return None, "failed"
+            try:
+                data = await asyncio.wait_for(self._fetch(url, limit=limit, timeout=FETCH_TIMEOUT),
+                                              timeout=FETCH_TIMEOUT + 5)
+                return data, None
+            except Exception as exc:
+                code = getattr(exc, "code", None)
+                if code == "too_big":
+                    return None, "too_big"
+                if code in EXPIRED and attempt == 1:
+                    logger.info("bridge: a %s link answered %s; asking MAX again", media["kind"], code)
+                    continue
+                logger.warning("bridge: a %s was not fetched (%s)", media["kind"], _why(exc))
+                return None, "failed"
+        return None, "failed"
+
+    async def _file_link(self, media):
+        """`{"url", "unsafe"}` of a file, asked of MAX now, or None."""
+        adapter = self._conn.adapter
+        if adapter is None:
+            return None
+        try:
+            link = await asyncio.wait_for(adapter.file_url(*media["ids"], media["file_id"]), timeout=self._timeout)
+        except Exception as exc:  # the text of a PyMax error may hold ids: only its type
+            logger.warning("bridge: MAX gave no file link (%s)", type(exc).__name__)
+            return None
+        return link if isinstance(link, dict) and isinstance(link.get("url"), str) else None
+
+    async def _photo_again(self, media):
+        """A new link of a photo: its message read again from MAX; None when MAX does not give it."""
+        adapter = self._conn.adapter
+        if adapter is None:
+            return None
+        try:
+            message = await asyncio.wait_for(adapter.get_message(*media["ids"]), timeout=self._timeout)
+        except Exception as exc:
+            logger.warning("bridge: a message was not read again (%s)", type(exc).__name__)
+            return None
+        return next((a["base_url"] for a in _attaches(message or {}) if _code(a.get("type")) == "PHOTO"
+                     and a.get("photo_id") == media["photo_id"] and isinstance(a.get("base_url"), str)), None)
+
+    async def _send(self, item, thread_id):
+        if item.get("media") and self._settings.get("media"):  # turned off meanwhile: the text with marks
+            return await self._post_media(item, thread_id)
+        if item["voice"]:
+            return await self._post_voice(item, thread_id)
+        return await self._post(item["text"], thread_id)
+
+    def _handled(self, item, message_id):
+        """The item left the queue: a MAX message is marked (with its post when known), another post kept."""
+        self._remove(item)
+        tg, known = self._settings["chat_id"], message_id is not UNKNOWN
+        if item["key"] is not None:
+            self._queued.discard(item["key"])
+            self.links.mark(*item["key"], item["time"], tg_chat_id=tg if known else None,
+                            tg_message_id=message_id if known else None, sender_id=item["sender"])
+        elif known:
+            self.links.post(tg, message_id)
+
     async def _summary_done(self, job, about, ask):
         """Two lines into the caption of a posted voice message, if the bridge still posts there."""
         s = self._settings
@@ -660,17 +869,9 @@ class Bridge:
             if room == 1 and len(self._queue) > 1:
                 await self._post_summary()
                 continue
-            thread = self._settings["thread_id"]
-            message_id = await (self._post_voice(item, thread) if item["voice"] else self._post(item["text"], thread))
-            if message_id is None:
-                continue
-            self._remove(item)
-            if item["key"] is not None:
-                self._queued.discard(item["key"])
-                self.links.mark(*item["key"], item["time"], tg_chat_id=self._settings["chat_id"],
-                                tg_message_id=message_id, sender_id=item["sender"])
-            else:
-                self.links.post(self._settings["chat_id"], message_id)
+            message_id = await self._send(item, self._settings["thread_id"])
+            if message_id is not None:
+                self._handled(item, message_id)
 
     async def _post_summary(self):
         self._drop_hidden()
@@ -732,18 +933,11 @@ class Bridge:
                 self.links.put("seeded", str(self._settings["chat_id"]))
                 logger.info("bridge: topics of recent chats are open")
             return
-        message_id = await (self._post_voice(item, thread) if item["voice"] else self._post(item["text"], thread))
+        message_id = await self._send(item, thread)
         if message_id is GONE:
             return self._gone(chat_id)
-        if message_id is None:
-            return
-        self._remove(item)
-        if item["key"] is not None:
-            self._queued.discard(item["key"])
-            self.links.mark(*item["key"], item["time"], tg_chat_id=self._settings["chat_id"],
-                            tg_message_id=message_id, sender_id=item["sender"])
-        else:
-            self.links.post(self._settings["chat_id"], message_id)
+        if message_id is not None:
+            self._handled(item, message_id)
 
     async def _topic(self, chat_id):
         """The topic of a MAX chat, made (and its first post posted) when needed; None: not now."""

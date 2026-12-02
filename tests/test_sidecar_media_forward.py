@@ -73,6 +73,20 @@ def with_attaches(m, *attaches):
     return m
 
 
+class HookClock(Clock):
+    """A clock whose pause of a given length also runs something (the owner changing settings meanwhile)."""
+
+    def __init__(self):
+        super().__init__()
+        self.hooks = {}
+
+    async def sleep(self, seconds):
+        await super().sleep(seconds)
+        hook = self.hooks.pop(seconds, None)
+        if hook is not None:
+            await hook()
+
+
 class MediaMax(DmMax):
     """MAX with file links (`get_file_by_id`) and messages read again (`get_message`)."""
 
@@ -161,7 +175,7 @@ class MediaCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        self.clock = Clock()
+        self.clock = HookClock()
         self.max = MediaMax()
         self.wire = MediaWire()
         self.max.posts_so_far = lambda: len(self.wire.posts)
@@ -344,6 +358,15 @@ class LinkTest(MediaCase):
         self.assertEqual(self.served.urls, [PHOTO_URL, NEW_PHOTO_URL])
         self.assertEqual([p["photo"] for p in self.photos()], [WEBP_FRESH])
 
+    def test_the_photo_read_again_is_the_same_photo_not_another_one_of_the_message(self):
+        self.configure()
+        self.served.failing[PHOTO_URL] = media_mod.MediaError(403)
+        other = "https://i.oneme.ru/i?r=SECRET-OTHER-PHOTO&expires=1796320000"
+        self.max.again[(DM, 1)] = with_attaches(msg(1, DM, PEER, "", t=T0 + 1), photo(pid=999, url=other),
+                                                photo(url=NEW_PHOTO_URL))
+        self.incoming(with_attaches(msg(1, DM, PEER, "", t=T0 + 1), photo()))
+        self.assertEqual(self.served.urls, [PHOTO_URL, NEW_PHOTO_URL])
+
     def test_still_failing_after_asking_again_goes_as_text_and_the_bridge_goes_on(self):
         self.configure()
         self.served.failing[PHOTO_URL] = media_mod.MediaError(403)
@@ -404,6 +427,7 @@ class RefusalTest(MediaCase):
         self.assertEqual(self.photos() + self.documents(), [])
         text = self.texts_in(self.thread())[-1]
         self.assertIn("фото", text)
+        self.assertIn("больше", text, "it says why: too big, not a failure")
         self.assertIn("MAX", text)
 
     def test_a_photo_over_10_mb_goes_as_a_document(self):
@@ -559,6 +583,21 @@ class SettingsTest(MediaCase):
                 self.assertEqual(answer["status"], "invalid_arguments")
         self.assertEqual(self.configure(media=None)["status"], "ok")
         self.assertEqual(self.configure(media={"max_bytes": 50 * MB})["status"], "ok")
+
+    def test_media_turned_off_while_a_photo_waits_posts_its_mark_and_the_bridge_goes_on(self):
+        self.configure()
+
+        async def turn_off():
+            await self.bridge.configure_dm(dm_settings(media=None))
+        self.clock.hooks[7] = turn_off
+        self.wire.photo_errors = [contract.TelegramError(429, retry_after=7)]
+        self.incoming(with_attaches(msg(1, DM, PEER, "", t=T0 + 1), photo()),
+                      msg(2, DM, PEER, "следующее", t=T0 + 2))
+        self.assertEqual(self.photos(), [])
+        texts = self.texts_in(self.thread())
+        self.assertIn("[фото]", texts[-2])
+        self.assertIn("следующее", texts[-1])
+        self.assertEqual(self.served.urls, [PHOTO_URL], "nothing fetched once it is off")
 
     def test_a_plugin_that_does_not_know_media_leaves_it_off(self):
         self.go(self.bridge.configure_dm(dm_settings()))
