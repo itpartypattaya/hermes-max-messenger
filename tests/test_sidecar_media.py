@@ -12,6 +12,7 @@ The HTTP session is a fake shaped like aiohttp's (`get` → response with `statu
 `content.iter_chunked`): aiohttp is not installed outside the sidecar venv.
 """
 import asyncio
+import tracemalloc
 import unittest
 
 from _helpers import sidecar_module
@@ -33,6 +34,19 @@ class Content:
             self.read += 1
             await asyncio.sleep(0)
             yield c
+
+
+class FreshContent:
+    """Chunks made while reading, as from a network: each one a new object."""
+
+    def __init__(self, size, count):
+        self.size, self.count, self.read = size, count, 0
+
+    async def iter_chunked(self, size):
+        for _ in range(self.count):
+            self.read += 1
+            await asyncio.sleep(0)
+            yield b"x" * self.size
 
 
 class Response:
@@ -103,6 +117,21 @@ class FetchTest(unittest.TestCase):
             with self.assertRaises(media.MediaError, msg=status) as caught:
                 fetch(session=Session(Response(status=status)))
             self.assertEqual(caught.exception.code, status)
+
+    def test_a_file_is_held_once_in_memory_while_read(self):
+        """0.6.0 fetches documents up to 50 MB on a server shared with the agent: the peak is about the
+        file's size, not twice it (chunks kept and then joined into a copy)."""
+        response = Response()
+        response.content = FreshContent(MB, 16)
+        tracemalloc.start()
+        try:
+            data, _ = fetch(session=Session(response), limit=20 * MB)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(len(data), 16 * MB)
+        self.assertEqual(bytes(data[:3]), b"xxx")
+        self.assertLess(peak, 1.5 * 16 * MB)
 
     def test_a_failure_never_carries_the_url(self):
         for error in (OSError(f"cannot connect to {URL}"), asyncio.TimeoutError(), ValueError(URL)):
