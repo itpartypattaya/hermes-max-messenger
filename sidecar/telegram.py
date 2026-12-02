@@ -89,6 +89,8 @@ class Telegram:
                     data = await resp.json(content_type=None)
                 except ValueError:
                     data = None
+        except aiohttp.ConnectionTimeoutError:  # a TimeoutError too, but no connection: nothing went out
+            raise TelegramError(None) from None
         except asyncio.TimeoutError:  # the request went out and no answer came: the post may be there
             raise TelegramError(None, timed_out=True) from None
         except Exception:  # network, TLS: Telegram was not reached
@@ -118,7 +120,7 @@ class Telegram:
 
     async def _upload(self, method: str, field: str, data, filename: str, fields: dict) -> int:
         import aiohttp
-        form = aiohttp.FormData()
+        form = aiohttp.FormData(quote_fields=False)  # else a file name goes as percent codes (%D0%A0…)
         for name, value in fields.items():
             form.add_field(name, value)
         form.add_field(field, data, filename=filename, content_type="application/octet-stream")

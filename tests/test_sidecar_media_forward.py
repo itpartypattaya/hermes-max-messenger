@@ -410,6 +410,13 @@ class RefusalTest(MediaCase):
         self.assertIn("MAX", texts[-2])
         self.assertIn("следующее", texts[-1])
 
+    def test_a_file_link_without_a_clear_safe_flag_counts_as_unsafe(self):
+        self.configure()
+        self.max.unsafe = None  # MAX said nothing either way: not downloaded
+        self.incoming(with_attaches(msg(1, DM, PEER, "", t=T0 + 1), document()))
+        self.assertEqual(self.served.urls, [])
+        self.assertIn("опасн", self.texts_in(self.thread())[-1])
+
     def test_a_file_over_the_limit_is_not_downloaded_and_goes_as_text(self):
         self.configure()
         self.incoming(with_attaches(msg(1, DM, PEER, "", t=T0 + 1), document(size=73 * MB)))
@@ -529,7 +536,7 @@ class CatchUpTest(MediaCase):
 
 class FileNameTest(MediaCase):
     def test_a_file_name_cannot_hide_its_extension_or_carry_a_path(self):
-        names = ["счёт\u202efdp.exe", "../../etc/passwd", "a\\b\nc\x00.pdf", "\u200b", ""]
+        names = ["счёт\u202efdp.exe", "../../etc/passwd", "a\\b\nc\x00.p\u2028d\u2029f", "\u200b", ""]
         self.configure()
         for i, raw in enumerate(names):
             self.incoming(with_attaches(msg(i + 1, DM, PEER, "", t=T0 + i + 1), document(fid=600 + i, name=raw)))
@@ -540,7 +547,7 @@ class FileNameTest(MediaCase):
             self.assertFalse(set(name) & {"/", "\\"}, name)
             self.assertFalse([c for c in name if unicodedata.category(c)[0] == "C"], name)
         self.assertTrue(got[1].endswith("etcpasswd"))
-        self.assertEqual(got[2], "abc.pdf")
+        self.assertEqual(got[2], "abc.pdf", "control characters and line or paragraph separators go")
         self.assertEqual(got[3:], ["file", "file"], "a name with nothing left still has one")
 
     def test_a_long_name_keeps_its_extension(self):
