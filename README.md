@@ -16,7 +16,8 @@ The plugin connects to MAX through [PyMax](https://pypi.org/project/maxapi-pytho
 unofficial third-party client library, and keeps that connection in a separate process (the
 sidecar), so neither PyMax nor its dependencies ever load into Hermes.
 
-**Status: 0.5.2, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.11).
+**Status: 0.5.2, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
+checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
 preview and approval card of agent sends in Telegram, and files and voice messages sent from a topic
