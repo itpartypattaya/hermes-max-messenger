@@ -24,6 +24,11 @@ times only: no text, no names, no numbers.
 A `bridge.db` of 0.3.0 has `seen` without `max_sender_id`: the column is added on open, old rows
 keep NULL there (their sender is asked from MAX when it is needed).
 
+`seen.post_kind` (0.10.0): how the post went out — `text` (sendMessage), `media` (a photo or a file with a
+caption) or `voice` — so an edit from MAX uses the method Telegram takes. Rows of 0.9 keep NULL. A post
+deleted or marked deleted because its MAX message was deleted loses its Telegram ids (`unlink`): a later
+edit finds nothing, and a reply to it is no longer a reply to that MAX message.
+
 The bridge hook in the gateway reads the same file with `find()` / `find_target()`: a short lookup
 that never creates the database and never writes to it.
 """
@@ -146,6 +151,8 @@ class Links:
         columns = {row[1] for row in db.execute("PRAGMA table_info(seen)")}
         if "max_sender_id" not in columns:  # a bridge.db of 0.3.0
             db.execute("ALTER TABLE seen ADD COLUMN max_sender_id INTEGER")
+        if "post_kind" not in columns:  # a bridge.db of 0.9
+            db.execute("ALTER TABLE seen ADD COLUMN post_kind TEXT")
         db.execute("CREATE INDEX IF NOT EXISTS seen_tg ON seen (tg_chat_id, tg_message_id)")
         db.execute("CREATE TABLE IF NOT EXISTS posts (tg_chat_id INTEGER NOT NULL, tg_message_id INTEGER NOT NULL, "
                    "max_sender_id INTEGER, created REAL NOT NULL, PRIMARY KEY (tg_chat_id, tg_message_id))")
@@ -176,10 +183,24 @@ class Links:
                                 (max_chat_id,)).fetchone()[0]
 
     def mark(self, max_chat_id: int, max_message_id: int, time_ms: int, *, tg_chat_id=None, tg_message_id=None,
-             sender_id=None):
+             sender_id=None, post_kind=None):
         self._db.execute("INSERT OR IGNORE INTO seen (max_chat_id, max_message_id, time_ms, tg_chat_id, "
-                         "tg_message_id, created, max_sender_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                         (max_chat_id, max_message_id, time_ms, tg_chat_id, tg_message_id, self._clock(), sender_id))
+                         "tg_message_id, created, max_sender_id, post_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                         (max_chat_id, max_message_id, time_ms, tg_chat_id, tg_message_id, self._clock(), sender_id,
+                          post_kind))
+
+    def post_of(self, max_chat_id: int, max_message_id: int):
+        """The post a MAX message became: `{"tg_chat_id", "tg_message_id", "created", "post_kind"}`, or None
+        when it is not in `seen` or has no post (a summary, a hidden sender, an upload with no answer)."""
+        row = self._db.execute("SELECT tg_chat_id, tg_message_id, created, post_kind FROM seen "
+                               "WHERE max_chat_id = ? AND max_message_id = ? AND tg_message_id IS NOT NULL",
+                               (max_chat_id, max_message_id)).fetchone()
+        return None if row is None else dict(zip(("tg_chat_id", "tg_message_id", "created", "post_kind"), row))
+
+    def unlink(self, max_chat_id: int, max_message_id: int):
+        """The post of a deleted MAX message is gone or marked: the row stays (handled), its post is forgotten."""
+        self._db.execute("UPDATE seen SET tg_chat_id = NULL, tg_message_id = NULL "
+                         "WHERE max_chat_id = ? AND max_message_id = ?", (max_chat_id, max_message_id))
 
     def lookup(self, tg_chat_id: int, tg_message_id: int):
         return _lookup(self._db, tg_chat_id, tg_message_id, self._clock())

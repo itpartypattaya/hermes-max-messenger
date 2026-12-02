@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.0 (2026-12-03) — edits and deletions from MAX
+- An edit in MAX changes the bridge post in place: the head line, "✏️ изменено в MAX" under it, then the
+  new text (`editMessageText`) or the new caption of a photo or file (`editMessageCaption`). A voice
+  message is not changed (its caption holds the summary). A queued message is changed in the queue; one
+  edited while its post is on its way is corrected right after.
+- A deletion in MAX takes the post back: younger than 48 hours it is deleted (`deleteMessages`), older or
+  refused it says "🗑 Удалено в MAX". A queued message is never posted (also when deleted while the topic
+  of a new chat is being opened); one deleted while its post is on its way is deleted right after. The
+  link of the post is forgotten (`seen.tg_message_id` is cleared), so a later edit cannot bring it back.
+- The catch-up after a gap skips messages with `status == REMOVED`.
+- `seen` gets a column `post_kind` (`text`, `media`, `voice`): how the post really went, so an edit uses
+  the right call. Rows of 0.9.1 have none: edits leave them as they are, a deletion tries a text, then a
+  caption.
+- The adapter hands edits and deletions to the bridge through one plain callback, `on_change`, called
+  inside PyMax's dispatch, so the changes of one message are applied in the order MAX sent them; they
+  wait in the same queue as the answers in topics. A deletion carries ids only, never the deleted text.
+- A 429 of up to 10 s is waited out once; anything else leaves the post as it is, with a code in the log.
+  The observer of 0.9.1 stays.
+- Not checked live: whether a `WebClient` session gets the other person's edits and deletions.
+
 ## 0.9.1 (2026-12-03) — the observer
 - The sidecar now listens to edits, deletions and read marks of MAX (PyMax 2.5.0 `on_message_edit`,
   `on_message_delete`, `on_message_read`, and opcode 140, a deletion of a range, which PyMax does not

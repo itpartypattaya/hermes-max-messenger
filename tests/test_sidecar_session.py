@@ -36,8 +36,9 @@ class FakeMax:
     def connects(self):
         return sum(a.connect_calls for a in self.adapters)
 
-    def factory(self, *, on_message, on_disconnect):
+    def factory(self, *, on_message, on_disconnect, on_change=None):
         adapter = FakeAdapter(self, on_message, on_disconnect)
+        adapter.on_change = on_change
         self.adapters.append(adapter)
         return adapter
 
@@ -96,6 +97,13 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["generation"], 1)
         self.assertEqual(status["account_id"], ACCOUNT)
         self.assertEqual(server.connects, 1)
+
+    async def test_edits_and_deletions_of_max_reach_the_handler_given_to_the_connection(self):
+        server, changes = FakeMax("ok"), []
+        c = self.conn(server, on_change=changes.append)
+        await c.start()
+        server.adapters[0].on_change({"kind": "delete", "chat_id": 1, "message_ids": [2], "ttl": False})
+        self.assertEqual(changes, [{"kind": "delete", "chat_id": 1, "message_ids": [2], "ttl": False}])
 
     async def test_without_a_session_file_it_never_contacts_max(self):
         self.session_file.unlink()

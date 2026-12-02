@@ -22,12 +22,13 @@ log = logging.getLogger("max_messenger.sidecar.session")
 
 class Connection:
     def __init__(self, adapter_factory, *, session_file, expected_account_id, on_message=None,
-                 on_ready=None, sleep=asyncio.sleep, clock=time.time, base_delay=1.0, max_delay=60.0,
+                 on_change=None, on_ready=None, sleep=asyncio.sleep, clock=time.time, base_delay=1.0, max_delay=60.0,
                  max_attempts=8):
         self._factory = adapter_factory
         self._session_file = Path(session_file)
         self._expected = expected_account_id
         self._on_message = on_message
+        self._on_change = on_change
         self._on_ready = on_ready
         self._background = set()
         self._sleep = sleep
@@ -109,7 +110,7 @@ class Connection:
         async def on_disconnect():
             await self._lost(adapter)
 
-        adapter = self._factory(on_message=self._on_message, on_disconnect=on_disconnect)
+        adapter = self._factory(on_message=self._on_message, on_change=self._on_change, on_disconnect=on_disconnect)
         try:
             await adapter.connect()
         except AuthRequired:

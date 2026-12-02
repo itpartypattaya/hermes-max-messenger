@@ -60,6 +60,11 @@ def caption_payload(chat_id: int, message_id: int, caption: str) -> dict:
     return {"chat_id": chat_id, "message_id": message_id, "caption": caption}
 
 
+def text_payload(chat_id: int, message_id: int, text: str) -> dict:
+    """`editMessageText` body (0.10.0): plain text, like the post itself."""
+    return {"chat_id": chat_id, "message_id": message_id, "text": text}
+
+
 def error_from(status, body) -> TelegramError:
     """The error of a failed call: the HTTP code and `parameters.retry_after` of a 429."""
     retry_after = None
@@ -178,6 +183,14 @@ class Telegram:
 
     async def edit_caption(self, chat_id: int, message_id: int, caption: str):
         await self._call("editMessageCaption", caption_payload(chat_id, message_id, caption))
+
+    async def edit_text(self, chat_id: int, message_id: int, text: str):
+        await self._call("editMessageText", text_payload(chat_id, message_id, text))
+
+    async def delete_messages(self, chat_id: int, message_ids):
+        """`deleteMessages`: Telegram skips what it cannot find; a post older than 48 hours is refused."""
+        if await self._call("deleteMessages", {"chat_id": chat_id, "message_ids": list(message_ids)}) is not True:
+            raise TelegramError(200)
 
     async def set_reaction(self, chat_id: int, message_id: int, emoji: str):
         await self._call("setMessageReaction", reaction_payload(chat_id, message_id, emoji))

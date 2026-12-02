@@ -76,7 +76,8 @@ bridge and do not need to send it again; if the user asks what was said, read it
 Voice messages come in as voice messages; a long one may get two lines about it in its caption
 ("🤖 О чём", "👉 Итог"), written by a model, so they can be wrong. `hermes max-messenger
 voice-summary` is run by the bridge, never by you. Lines starting with "!" (`!скрыть`, `!блок`,
-`!вернуть`) are bridge commands, not for you.
+`!вернуть`) are bridge commands, not for you. A bridge post that says "✏️ изменено в MAX" was edited
+in MAX, one that says "🗑 Удалено в MAX" was deleted there; the bridge does both itself.
 
 ## States you cannot fix
 Say which command the user should run in a terminal on the Hermes machine:
