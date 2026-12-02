@@ -10,18 +10,22 @@ in the history of `main` (developed on the `sidecar-v1` branch, merged by PR #7)
   tools. A read: no human confirmation, the same access gate as `max_history`.
 - The message is read again from MAX right before (`get_message`): a photo's link comes with it, a
   file's link is asked of MAX (`file_url` of 0.6.0, by the ids of the outer message, also for a
-  forwarded file). Links, tokens and file names never reach the answer's secrets or the log.
-- Up to 20 MB; a file whose size MAX gives is refused before its link is asked. Never downloaded:
-  files MAX marks `unsafe` (as in the bridge), videos, voice messages, stickers.
-- The name on disk is the plugin's own (`<chat>_<message>_<index>` and a safe extension: from the
-  original name, a photo's from its first bytes, else `.bin`); the original name is only shown, with
-  path, control and bidi characters taken out. The file is written to a `.part` of its own and renamed
-  when whole; the same attachment asked again returns the same file; files older than 24 hours are
-  removed on the next download. The folder is `0700`, files `0600`.
+  forwarded file). Links and tokens never reach the answer or the log; the original file name is shown
+  in the answer only cleaned and never logged. An error answer of MAX is `not_fetched`, not a crash.
+- Up to 20 MB; a file whose size MAX gives over the limit is refused before its link is asked. Never
+  downloaded: files MAX marks `unsafe` (as in the bridge), videos, voice messages, stickers.
+- The name on disk is the plugin's own (`<chat>_<message>_<index>_<attachment id>` and a safe
+  extension: from the original name, a photo's from its first bytes, else `.bin`); the original name
+  is only shown, with path, control and bidi characters taken out. The file is written to a `.part` of
+  its own, flushed to disk and renamed when whole; a disk that cannot take it is `not_saved`. The same
+  attachment asked again returns the same file, after MAX is asked again whether the file is safe (a
+  file it marks `unsafe` later is removed). Files not asked for in 24 hours are removed at the next
+  download or sidecar start, also while MAX is away. The folder is `0700`, files `0600`.
 - The tool waits up to 71 s (the sidecar's own worst case — the message read again, the link asked,
   the download — plus a margin); the other reads still wait 10 s.
 - `max_history`: a forwarded message shows `forwarded: true`, the forwarded text when it has none of
   its own, and the forwarded attachments after its own, in the order `max_download` counts them.
+- Reviewed by Codex and Fable 5.2 before release; their findings are in the bullets above.
 - Not checked live yet: a download on a real install (needs a deploy).
 
 ## 0.6.0 (2026-12-02) — photos and files from MAX as real attachments

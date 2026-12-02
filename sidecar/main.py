@@ -95,6 +95,7 @@ def make_dispatcher(data_dir: Path):
     reader = read.Reader(conn)
     sender = send.Sender(conn, sends)
     downloader = download.Downloader(conn, data_dir / "downloads")
+    downloader.clean()  # files of other people do not outlive a day because nobody downloads again
 
     async def close():
         for task in list(background):

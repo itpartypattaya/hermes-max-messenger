@@ -69,6 +69,8 @@ class DownloadMax:
         self.messages = messages if messages is not None else {(CHAT, MSG): message(photo(), document())}
         self.unsafe = unsafe
         self.delay = delay
+        self.url_delay = 0.0
+        self.errors = {}  # request name → exception it raises (an error answer of MAX, a dropped socket)
         self.calls = []
 
     def me(self):
@@ -77,11 +79,16 @@ class DownloadMax:
     async def get_message(self, chat_id, message_id):
         self.calls.append(("get_message", chat_id, message_id))
         await asyncio.sleep(self.delay)
+        if "get_message" in self.errors:
+            raise self.errors["get_message"]
         found = self.messages.get((chat_id, message_id))
         return {**found, "chat_id": chat_id} if found else None
 
     async def file_url(self, chat_id, message_id, file_id):
         self.calls.append(("file_url", chat_id, message_id, file_id))
+        await asyncio.sleep(self.url_delay)
+        if "file_url" in self.errors:
+            raise self.errors["file_url"]
         return {"url": FILE_URL, "unsafe": self.unsafe}
 
 
@@ -91,10 +98,12 @@ class FakeFetch:
     def __init__(self, files=None, error=None):
         self.files = files if files is not None else {PHOTO_URL: WEBP, FILE_URL: PDF}
         self.error = error
+        self.delay = 0.0
         self.calls = []
 
     async def __call__(self, url, *, limit, timeout):
         self.calls.append(url)
+        await asyncio.sleep(self.delay)
         if self.error is not None:
             raise self.error
         data = self.files[url]
@@ -118,9 +127,9 @@ class DownloadTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def downloader(self, **kwargs):
+    def downloader(self, clock=lambda: NOW, **kwargs):
         conn = FakeConnection(self.max, state=self.state)
-        return download.Downloader(conn, self.folder, fetch=self.fetch, clock=lambda: NOW, **kwargs)
+        return download.Downloader(conn, self.folder, fetch=self.fetch, clock=clock, **kwargs)
 
     def ask(self, args, **kwargs):
         return run(self.downloader(**kwargs).download(args))
@@ -230,7 +239,7 @@ class DownloadTest(unittest.TestCase):
 
     def test_a_leftover_of_a_crash_is_never_taken_for_the_file(self):
         self.folder.mkdir()
-        (self.folder / f"{CHAT}_{MSG}_1.pdf.1a2b3c4d.part").write_bytes(PDF[:10])
+        (self.folder / f"{CHAT}_{MSG}_1_601.pdf.1a2b3c4d.part").write_bytes(PDF[:10])  # named as since the review
         answer = self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1})
         self.assertEqual(answer["status"], "ok")
         self.assertEqual(self.fetch.calls, [FILE_URL], "the half file does not count")
@@ -302,7 +311,8 @@ class DownloadTest(unittest.TestCase):
             self.fetch.error = None
             self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1})
             self.max.unsafe = True
-            self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1})
+            self.max.messages[(CHAT, 78)] = message(document(fid=602), mid=78)
+            self.assertEqual(self.ask({"chat_id": CHAT, "message_id": 78, "index": 0})["status"], "unsafe")
         finally:
             root.removeHandler(keep)
             root.setLevel(old_level)
@@ -310,6 +320,92 @@ class DownloadTest(unittest.TestCase):
         for line in records:
             for secret in (*SECRETS, "Резюме", "Иванова"):
                 self.assertNotIn(secret, line)
+
+
+    # -- found by the reviews of 0.7.0 (Codex, Fable 5.2, 03.12.2026) -------------------------
+
+    def test_an_error_answer_of_max_is_a_clear_status_not_a_crash(self):
+        # an ApiError of PyMax or a socket dropped mid-request must not become `internal_error` without a hint
+        for request, index in (("get_message", 0), ("file_url", 1)):
+            with self.subTest(request=request):
+                self.max.errors = {request: RuntimeError("SECRET-TOKEN in the error text")}
+                answer = self.ask({"chat_id": CHAT, "message_id": MSG, "index": index})
+                self.assertEqual(answer["status"], "not_fetched")
+                self.assertIn("hint", answer)
+                self.assert_no_secrets(answer)
+        self.assertEqual((self.fetch.calls, self.files()), ([], []))
+
+    def test_a_hanging_file_link_or_cdn_is_a_timeout_not_a_hang(self):
+        self.max.url_delay = 5
+        self.assertEqual(self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1}, timeout=0.05)["status"],
+                         "max_timeout")
+        self.max.url_delay, self.fetch.delay = 0.0, 30
+        answer = run(asyncio.wait_for(self.downloader(fetch_timeout=0.05).download(
+            {"chat_id": CHAT, "message_id": MSG, "index": 1}), timeout=10))
+        self.assertEqual(answer["status"], "not_fetched")
+        self.assertEqual(self.files(), [])
+
+    def test_a_file_named_like_a_leftover_is_kept_like_any_other(self):
+        self.max.messages = {(CHAT, MSG): message(document(name="archive.part"))}
+        first = self.ask({"chat_id": CHAT, "message_id": MSG, "index": 0})
+        second = self.ask({"chat_id": CHAT, "message_id": MSG, "index": 0})
+        self.assertEqual(first["path"], second["path"])
+        self.assertEqual(self.fetch.calls, [FILE_URL], "a finished file is never taken for a leftover")
+
+    def test_a_reversed_name_keeps_its_real_extension(self):
+        self.max.messages = {(CHAT, MSG): message(document(name="cv‮fdp.exe"))}  # shows as "cvexe.pdf"
+        answer = self.ask({"chat_id": CHAT, "message_id": MSG, "index": 0})
+        self.assertEqual(Path(answer["path"]).suffix, ".exe")
+        self.assertEqual(answer["name"], "cvfdp.exe")
+
+    def test_a_write_cut_before_the_rename_leaves_no_file(self):
+        # a full disk on the server: the answer says so, and nothing looks finished
+        real_replace = download.os.replace
+
+        def full_disk(src, dst):
+            raise OSError(28, "No space left on device")
+
+        download.os.replace = full_disk
+        try:
+            answer = self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1})
+        finally:
+            download.os.replace = real_replace
+        self.assertEqual(answer["status"], "not_saved")
+        self.assertEqual(self.files(), [])
+
+    def test_a_file_max_marks_unsafe_later_is_no_longer_handed_out(self):
+        self.assertEqual(self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1})["status"], "ok")
+        self.max.unsafe = True
+        answer = self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1})
+        self.assertEqual(answer["status"], "unsafe")
+        self.assertEqual(self.files(), [], "the copy of a file now marked dangerous is removed")
+
+    def test_another_file_at_the_same_place_is_downloaded_anew(self):
+        # the message was edited: the attachment at this index is another file now
+        self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1})
+        other = b"%PDF-1.7 another CV"
+        self.fetch.files[FILE_URL] = other
+        self.max.messages = {(CHAT, MSG): message(photo(), document(fid=602, size=len(other)))}
+        answer = self.ask({"chat_id": CHAT, "message_id": MSG, "index": 1})
+        self.assertEqual(Path(answer["path"]).read_bytes(), other)
+
+    def test_old_downloads_go_even_while_max_is_away(self):
+        self.folder.mkdir()
+        old = self.folder / "1_2_0_9.pdf"
+        old.write_bytes(b"x")
+        os.utime(old, (NOW - 25 * 3600, NOW - 25 * 3600))
+        self.state = "reconnecting"
+        self.ask({"chat_id": CHAT, "message_id": MSG, "index": 0})
+        self.assertEqual(self.files(), [])
+
+    def test_a_file_asked_again_is_kept_another_day(self):
+        args = {"chat_id": CHAT, "message_id": MSG, "index": 1}
+        path = Path(self.ask(args)["path"])
+        os.utime(path, (NOW, NOW))
+        later = NOW + 20 * 3600
+        run(self.downloader(clock=lambda: later).download(args))
+        run(self.downloader(clock=lambda: NOW + 30 * 3600).download({"chat_id": CHAT, "message_id": MSG, "index": 0}))
+        self.assertTrue(path.exists(), "asked 10 hours ago: still there")
 
 
 if __name__ == "__main__":
