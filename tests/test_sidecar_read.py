@@ -148,6 +148,20 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(answer["next_before_ms"], oldest["time"])
         self.assertGreater(len(answer["messages"]), 1)
 
+    def test_a_forwarded_message_shows_its_text_and_attachments_in_the_order_max_download_counts(self):
+        # 0.7.0: `max_download` counts the attachments of the message, then those of the message it forwards;
+        # a CV forwarded by a colleague must be visible and downloadable by its position here.
+        inner = message(55, 1, GROUP_MEMBER, "Резюме во вложении", attaches=["FILE", "PHOTO"])
+        self.msgs.append(message(200, 1_800_000_000_000, PEER, "", attaches=["PHOTO"],
+                                 link={"type": "FORWARD", "chat_id": 99, "message": inner}))
+        newest = run(self.reader, "history", {"chat_id": 7})["messages"][0]
+        self.assertIs(newest["forwarded"], True)
+        self.assertEqual(newest["text"], "Резюме во вложении")
+        self.assertEqual(newest["attachments"], ["PHOTO", "FILE", "PHOTO"])
+        self.assertLessEqual(set(newest), {"id", "time", "from_me", "sender_id", "sender_name", "text",
+                                           "attachments", "reply_to", "text_truncated", "forwarded"})
+        no_secrets(self, newest)
+
     def test_one_huge_message_is_cut_and_marked(self):
         huge = [message(1, 1_700_000_000_000, PEER, "ж" * 60_000)]
         reader = read.Reader(FakeConnection(FakeAdapter(history={7: huge}, users=[user(PEER, "Олег")])))
