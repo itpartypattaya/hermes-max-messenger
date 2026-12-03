@@ -1,5 +1,11 @@
 # max-messenger для Hermes Agent
 
+[![Hermes Agent: Plugin](https://img.shields.io/badge/Hermes%20Agent-Plugin-purple)](https://github.com/NousResearch/hermes-agent)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![Hermes: v0.23.4+](https://img.shields.io/badge/Hermes-v0.23.4%2B-green)](#что-нужно)
+[![Tests](https://github.com/itpartypattaya/hermes-max-messenger/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/itpartypattaya/hermes-max-messenger/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/itpartypattaya/hermes-max-messenger)](https://github.com/itpartypattaya/hermes-max-messenger/releases/latest)
+
 **Неофициальный. Не связан с MAX / VK.** · [In English](README.md)
 
 Плагин [Hermes Agent](https://github.com/NousResearch/hermes-agent) для *личного* аккаунта MAX.
