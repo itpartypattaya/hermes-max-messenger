@@ -145,6 +145,74 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(out, {"error": "stt_unavailable"})
 
 
+STT_FILE = """CALLS = []
+WHERE = {where!r}
+
+
+def transcribe_audio(file_path, model=None, source=None):
+    CALLS.append((file_path, model, source))
+    return {{"success": True, "transcript": {transcript!r}}}
+"""
+NEW, OLD = "speech/transcription/transcriber.py", "tools/transcription_tools.py"
+
+
+@contextlib.contextmanager
+def hermes_core(*stt_files):
+    """A stand-in Hermes core first on sys.path: the packages `speech` and `tools`, with speech-to-text
+    only in the given files. Hermes 0.23.6 moved it from `tools/transcription_tools.py` to
+    `speech/transcription/transcriber.py` (same `transcribe_audio`); `tools` itself stays."""
+    import importlib
+    import sys
+    tops = ("speech", "tools")
+    saved = {k: v for k, v in sys.modules.items() if k.split(".")[0] in tops}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for package in ("speech", "speech/transcription", "tools"):
+            (root / package).mkdir(parents=True, exist_ok=True)
+            (root / package / "__init__.py").write_text("", encoding="utf-8")
+        for name in stt_files:
+            (root / name).write_text(STT_FILE.format(where=name, transcript=TRANSCRIPT), encoding="utf-8")
+        for k in saved:
+            del sys.modules[k]
+        sys.path.insert(0, tmp)
+        importlib.invalidate_caches()
+        try:
+            yield sys.modules
+        finally:
+            sys.path.remove(tmp)
+            for k in [k for k in sys.modules if k.split(".")[0] in tops]:
+                del sys.modules[k]
+            sys.modules.update(saved)
+
+
+class SpeechToTextOfHermesTest(unittest.TestCase):
+    """The summary uses the speech-to-text of the Hermes it runs in, wherever this Hermes keeps it."""
+
+    def summarize(self):
+        return voice.summarize("/tmp/job/voice.ogg", llm=Llm(), redact=redact)
+
+    def test_hermes_0_23_6_and_later_keep_it_in_the_speech_package(self):
+        with hermes_core(NEW) as modules:
+            self.assertEqual(self.summarize(), {"about": "кандидаты на вакансию менеджера",
+                                                "ask": "второе собеседование с Мариной в четверг"})
+            self.assertEqual(modules["speech.transcription.transcriber"].CALLS,
+                             [("/tmp/job/voice.ogg", None, "max-messenger")])
+
+    def test_older_hermes_keeps_it_in_tools(self):
+        with hermes_core(OLD) as modules:
+            self.assertEqual(self.summarize()["about"], "кандидаты на вакансию менеджера")
+            self.assertEqual(modules["tools.transcription_tools"].CALLS,
+                             [("/tmp/job/voice.ogg", None, "max-messenger")])
+
+    def test_with_both_the_new_place_wins(self):
+        with hermes_core(NEW, OLD):
+            self.assertEqual(voice._transcriber().__globals__["WHERE"], NEW)
+
+    def test_a_hermes_without_it_gives_no_summary_and_a_code(self):
+        with hermes_core():
+            self.assertEqual(self.summarize(), {"error": "stt_unavailable"})
+
+
 def parse(*argv):
     import argparse
     parser = argparse.ArgumentParser(prog="hermes max-messenger")

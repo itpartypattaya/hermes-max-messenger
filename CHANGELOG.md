@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.1 (2026-12-04) — voice summaries on Hermes 0.23.6
+- Hermes 0.23.6 moved speech-to-text from `tools.transcription_tools` to
+  `speech.transcription.transcriber` (same `transcribe_audio`). The voice summary looked only in the old
+  place, so on 0.23.6 every long voice message came without its two lines (`stt_unavailable`). Now the
+  new place is tried first and the old one after it, so the plugin works on 0.23.4 and on 0.23.6.
+- Tests: a stand-in Hermes core with speech-to-text in the new place, in the old one, in both and in
+  neither.
+
 ## 0.10.0 (2026-12-03) — edits and deletions from MAX
 - An edit in MAX changes the bridge post in place: the head line, "✏️ изменено в MAX" under it, then the
   new text (`editMessageText`) or the new caption of a photo or file (`editMessageCaption`). A voice

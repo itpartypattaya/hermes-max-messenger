@@ -6,9 +6,10 @@ the lines into the caption of its Telegram post. Speech-to-text is the one Herme
 (the operator picks it; unset, the main model). The transcript lives in this process's memory only:
 the result file holds the two lines or an error code, and nothing here prints or logs the text.
 
-`tools.transcription_tools.transcribe_audio` is not in the public plugin API of Hermes (Hermes' own
-plugins call it the same way): if a Hermes update moves it, the answer is `stt_unavailable` and voice
-messages go on without a summary.
+`transcribe_audio` is not in the public plugin API of Hermes (Hermes' own plugins call it the same
+way): Hermes 0.23.6 moved it from `tools.transcription_tools` to `speech.transcription.transcriber`, with
+the same signature, and both places are tried, the new one first. If a Hermes update moves it again, the
+answer is `stt_unavailable` and voice messages go on without a summary.
 """
 import json
 from pathlib import Path
@@ -33,7 +34,11 @@ RULES = (
 
 
 def _transcriber():
-    from tools.transcription_tools import transcribe_audio  # Hermes internals: see the module docstring
+    # Hermes internals: see the module docstring
+    try:
+        from speech.transcription.transcriber import transcribe_audio  # Hermes 0.23.6 and later
+    except ImportError:
+        from tools.transcription_tools import transcribe_audio  # Hermes up to 0.23.5
     return transcribe_audio
 
 
