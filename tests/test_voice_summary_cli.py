@@ -160,7 +160,9 @@ NEW, OLD = "speech/transcription/transcriber.py", "tools/transcription_tools.py"
 def hermes_core(*stt_files):
     """A stand-in Hermes core first on sys.path: the packages `speech` and `tools`, with speech-to-text
     only in the given files. Hermes 0.23.6 moved it from `tools/transcription_tools.py` to
-    `speech/transcription/transcriber.py` (same `transcribe_audio`); `tools` itself stays."""
+    `speech/transcription/transcriber.py` (same `transcribe_audio`); `tools` itself stays. The real 0.23.6
+    also keeps the old name as an alias (`hermes_agent/compat/moves.py`); the stand-in has none, like a
+    Hermes that drops it."""
     import importlib
     import sys
     tops = ("speech", "tools")

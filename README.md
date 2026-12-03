@@ -65,8 +65,8 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
   public Hermes API, and never downloads, starts or updates anything on its own. Two exceptions,
   both named by `hermes plugins validate`: the session checks of the access gate, and Hermes
   speech-to-text (`transcribe_audio`: `speech.transcription.transcriber` since Hermes 0.23.6,
-  `tools.transcription_tools` before) for voice summaries. If a Hermes update moves the latter again,
-  voice messages simply come without a summary.
+  `tools.transcription_tools` before; 0.23.6 keeps the old name as an alias) for voice summaries. If a
+  Hermes update moves the latter again with no alias, voice messages simply come without a summary.
 - **The sidecar** is a separate process with its own venv (`python_runtime: external`), built from a
   hash-pinned lock file. It is the only owner of the MAX connection and session, and it posts the
   bridge into Telegram itself. The plugin talks to it over a unix socket in the plugin data dir
