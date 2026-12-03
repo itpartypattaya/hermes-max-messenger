@@ -19,7 +19,7 @@ The plugin connects to MAX through [PyMax](https://pypi.org/project/maxapi-pytho
 unofficial third-party client library, and keeps that connection in a separate process (the
 sidecar), so neither PyMax nor its dependencies ever load into Hermes.
 
-**Status: 0.10.0, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
+**Status: 0.10.1, beta.** It runs on one live install (Hermes 0.23.4, Linux x86_64, Python 3.14; earlier
 checks also on Python 3.11).
 Checked live: reading and sending through the sidecar, bridge topics and pinned cards in a direct
 chat, voice summaries on a test voice message. Not checked live yet (covered by tests): the
@@ -64,8 +64,9 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
 - **The plugin** runs inside the Hermes gateway. It imports only the standard library and the
   public Hermes API, and never downloads, starts or updates anything on its own. Two exceptions,
   both named by `hermes plugins validate`: the session checks of the access gate, and Hermes
-  speech-to-text (`tools.transcription_tools.transcribe_audio`) for voice summaries. If a Hermes
-  update moves the latter, voice messages simply come without a summary.
+  speech-to-text (`transcribe_audio`: `speech.transcription.transcriber` since Hermes 0.23.6,
+  `tools.transcription_tools` before) for voice summaries. If a Hermes update moves the latter again,
+  voice messages simply come without a summary.
 - **The sidecar** is a separate process with its own venv (`python_runtime: external`), built from a
   hash-pinned lock file. It is the only owner of the MAX connection and session, and it posts the
   bridge into Telegram itself. The plugin talks to it over a unix socket in the plugin data dir
