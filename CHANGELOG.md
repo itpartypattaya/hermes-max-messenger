@@ -1,12 +1,13 @@
 # Changelog
 
-## 0.10.1 (2026-12-04) — voice summaries on Hermes 0.23.6
+## 0.10.1 (2026-12-04) — speech-to-text at its new address in Hermes 0.23.6
 - Hermes 0.23.6 moved speech-to-text from `tools.transcription_tools` to
-  `speech.transcription.transcriber` (same `transcribe_audio`). The voice summary looked only in the old
-  place, so on 0.23.6 every long voice message came without its two lines (`stt_unavailable`). Now the
-  new place is tried first and the old one after it, so the plugin works on 0.23.4 and on 0.23.6.
+  `speech.transcription.transcriber` (same `transcribe_audio`). The voice summary now imports the new
+  address first and the old one after it. Nothing was broken: 0.23.6 keeps the old name as an alias of the
+  same module (`hermes_agent/compat/moves.py`, "Moved modules kept for pinned catalog plugins" in the
+  Hermes plugin guide), and 0.10.0 gets its summaries there too. This only stops relying on the alias.
 - Tests: a stand-in Hermes core with speech-to-text in the new place, in the old one, in both and in
-  neither.
+  neither (no alias, as in a Hermes that drops it).
 
 ## 0.10.0 (2026-12-03) — edits and deletions from MAX
 - An edit in MAX changes the bridge post in place: the head line, "✏️ изменено в MAX" under it, then the
