@@ -401,6 +401,25 @@ class DeliveryTest(BridgeCase):
         self.configure(token="123456:NEW-TOKEN")
         self.assertEqual([("первое" in t, "второе" in t) for t in self.texts()], [(True, False), (False, True)])
 
+    def test_messages_waiting_for_one_chat_never_go_to_another(self):
+        self.configure()
+        self.wire.errors = [contract.TelegramError(403)]
+        self.incoming(msg(1, DM, PEER, "только для старого чата", t=T0 + 1))
+        self.clock.t += 60
+        self.configure(chat_id=TG_CHAT - 1)
+        self.assertEqual(self.wire.posts, [])
+        self.incoming(msg(2, DM, PEER, "новое", t=self.clock.t + 1))
+        self.go(self.bridge.on_ready())
+        self.go(self.bridge.idle())
+        self.assertEqual([(p["chat_id"], p["text"].split("\n")[-1]) for p in self.wire.posts], [(TG_CHAT - 1, "новое")])
+
+    def test_another_topic_of_the_same_chat_gets_what_waited(self):
+        self.configure()
+        self.wire.errors = [contract.TelegramError(400)]  # a wrong topic id: posting stops until it is corrected
+        self.incoming(msg(1, DM, PEER, "ждёт верной ветки", t=T0 + 1))
+        self.configure(thread_id=TG_THREAD + 1)
+        self.assertEqual([p["thread_id"] for p in self.wire.posts], [TG_THREAD + 1])
+
     def test_after_a_gap_what_came_meanwhile_follows_one_note(self):
         self.configure()
         self.restart()  # the new sidecar has no token yet: live messages cannot be posted

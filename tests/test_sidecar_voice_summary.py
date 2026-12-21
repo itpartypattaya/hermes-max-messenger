@@ -103,6 +103,10 @@ class Spawn:
 
 
 class EditingTelegram(FakeTelegram):
+    async def delete_messages(self, chat_id, message_ids):
+        await asyncio.sleep(0)
+        raise contract.TelegramError(400)  # Telegram refuses: the bridge marks the post instead
+
     async def edit_caption(self, chat_id, message_id, caption):
         self.wire.edit_tries += 1
         await asyncio.sleep(0)
@@ -253,6 +257,35 @@ class FailureTest(SummaryCase):
         self.assertEqual(self.bridge.state()["telegram"], "ok")
         self.incoming(msg(10, DM, PEER, "дальше", t=T0 + 10))
         self.assertEqual(len(self.wire.posts), 3)
+
+
+class DeletedTest(SummaryCase):
+    async def _delete(self, mid=1):
+        self.bridge.on_change({"kind": "delete", "chat_id": DM, "message_ids": [mid], "ttl": False})
+        await self.bridge._reply_task
+
+    def captions(self):
+        return [e["caption"] for e in self.wire.edits]
+
+    def test_a_summary_does_not_bring_back_the_caption_of_a_message_deleted_meanwhile(self):
+        self.spawn.next = ["hang"]
+        self.configure()
+        self.post_only(self.long_voice(text="личное"))
+        self.go(self._delete())
+        self.assertEqual(self.captions(), [bridge_mod.DELETED_MARK])
+        self.spawn.answer(0, ANSWER)
+        self.go(self.bridge.idle())
+        self.assertEqual(self.captions(), [bridge_mod.DELETED_MARK])
+
+    def test_nor_does_its_second_try_after_a_429(self):
+        self.wire.edit_errors = [contract.TelegramError(429, retry_after=3)]
+        self.configure()
+
+        async def deleted_during_the_pause(seconds):
+            await self._delete()
+        self.bridge._sleep = deleted_during_the_pause
+        self.incoming(self.long_voice(text="личное"))
+        self.assertEqual(self.captions(), [bridge_mod.DELETED_MARK])
 
 
 class QueueTest(SummaryCase):

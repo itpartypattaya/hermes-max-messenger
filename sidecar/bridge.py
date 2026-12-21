@@ -350,11 +350,14 @@ class Bridge:
         # topic names given (name → MAX chat)
         self._deferred, self._remade, self._renew = {}, set(), set()
         self._failed_creates, self._given, self._given_loaded = [], {}, False
+        self._seed_listed = False  # `_seed` read the whole chat list: only then the last topic means `seeded`
         self._wake = asyncio.Event()  # set when something is queued: a pump waiting for a chat goes on
         self._held = None  # (queue item, bytes): a downloaded file whose upload waits for Telegram
         # 0.10.0: the queue item being posted right now, and what MAX changed about it meanwhile: deleted
         # (keys) or edited (key → the message as edited), applied once its post is there
         self._sending, self._doomed, self._late_edits = None, set(), {}
+        # keys of messages not queued yet (MAX is asked for the chat and the name): a change is kept the same way
+        self._preparing = set()
         self._summaries = None if voice_dir is None else Summaries(
             voice_dir, done=self._summary_done, spawn=spawn_voice, timeout=voice_timeout)
 
@@ -411,6 +414,14 @@ class Bridge:
             self.links.put("target", target)
             self.links.put("enabled", "1")
             logger.info("bridge: turned on for a topic")
+        if old.get("chat_id") != settings["chat_id"]:  # what waits or is being posted was meant for the old chat
+            if self._task is not None and not self._task.done():
+                self._task.cancel()
+                await asyncio.wait({self._task})
+            self._queue.clear()
+            self._queued.clear()
+            self._held = None
+            self._replies = deque(job for job in self._replies if "say" not in job)  # answers name people
         changed = settings != self._settings or token != self._token
         self._settings = settings
         if token != self._token:
@@ -458,8 +469,9 @@ class Bridge:
         return int(self.links.get("enabled_at") or 0)
 
     def _leave_out(self, chat_id, message) -> bool:
-        """A message of a hidden sender: marked handled (so no catch-up brings it back), not posted."""
-        if not self.links.is_hidden(message["sender"]):
+        """A message of a hidden sender, or from before they were shown again: marked handled (so no catch-up
+        brings it back), not posted."""
+        if not self.links.left_out(message["sender"], message["time"]):
             return False
         self.links.mark(chat_id, message["id"], message["time"], sender_id=message["sender"])
         return True
@@ -574,10 +586,14 @@ class Bridge:
                 return
             if message["time"] <= self._since():
                 return
-            chat = await self._chat(adapter, chat_id)
-            if chat is None or not self._allowed(chat) or self._leave_out(chat_id, message):
-                return
-            self._push(await self._item(adapter, message, chat))
+            self._preparing.add((chat_id, message_id))
+            try:
+                chat = await self._chat(adapter, chat_id)
+                if chat is None or not self._allowed(chat) or self._leave_out(chat_id, message):
+                    return
+                self._push(await self._item(adapter, message, chat))
+            finally:
+                self._preparing.discard((chat_id, message_id))
             self._kick()
         except Exception as exc:  # the catch-up after the next gap picks it up
             logger.warning("bridge: an incoming message was not queued (%s)", type(exc).__name__)
@@ -622,6 +638,7 @@ class Bridge:
                         and (chat["id"], m["id"]) not in self._queued and not self.links.seen(chat["id"], m["id"])
                         and not self._leave_out(chat["id"], m)):
                     found.append((m, chat))
+                    self._preparing.add((chat["id"], m["id"]))
         if not found:
             return
         found.sort(key=lambda pair: pair[0]["time"])
@@ -634,6 +651,7 @@ class Bridge:
                 self._push({"kind": "note", "chat": chat["id"], "key": None, "time": None, "who": None,
                             "sender": None, "voice": None, "text": HISTORY_NOTE.format(history=self._history)})
             self._push(await self._item(adapter, m, chat))
+            self._preparing.discard((chat["id"], m["id"]))
         logger.info("bridge: catching up %d messages from %d chats", len(found), len({c["id"] for _, c in found}))
 
     def _drop_hidden(self):
@@ -641,7 +659,7 @@ class Bridge:
         Run by the pump when such a message comes up, and before a summary: a command only marks the sender."""
         keep = deque()
         for it in self._queue:
-            if it["sender"] is not None and self.links.is_hidden(it["sender"]):
+            if it["sender"] is not None and self.links.left_out(it["sender"], it["time"]):
                 self._queued.discard(it["key"])
                 self.links.mark(*it["key"], it["time"], sender_id=it["sender"])
             else:
@@ -663,7 +681,9 @@ class Bridge:
             running = [t for t in (self._task, self._reply_task, summaries) if t is not None and not t.done()]
             if not running:
                 return
-            await asyncio.shield(running[0])
+            await asyncio.wait({running[0]})
+            if not running[0].cancelled():  # new settings for another chat stop the pump: that is "stopped" too
+                running[0].result()
 
     def _took(self):
         self._telegram, self._failures = "ok", 0
@@ -698,9 +718,13 @@ class Bridge:
         """The voice message, or its text version when anything about the file goes wrong."""
         voice, s = item["voice"], self._settings
         try:
-            data = await asyncio.wait_for(self._fetch(voice["url"]), timeout=MEDIA_TIMEOUT)
+            data, why = await asyncio.wait_for(self._fetch(voice["url"]), timeout=MEDIA_TIMEOUT), None
         except Exception as exc:
-            logger.warning("bridge: a voice message went as text, not fetched (%s)", _why(exc))
+            data, why = None, _why(exc)
+        if self.links.left_out(item["sender"], item["time"]):  # `!скрыть` came during the download: the pump drops it
+            return None
+        if data is None:
+            logger.warning("bridge: a voice message went as text, not fetched (%s)", why)
             return await self._post(item["text"], thread_id)
         try:
             message_id = await asyncio.wait_for(
@@ -721,7 +745,7 @@ class Bridge:
         wanted = s.get("voice_summary")
         if (self._summaries is not None and wanted and voice["ms"] is not None
                 and voice["ms"] >= wanted["min_seconds"] * 1000):
-            job = {"chat_id": s["chat_id"], "message_id": message_id, "parts": voice["parts"]}
+            job = {"key": item["key"], "chat_id": s["chat_id"], "message_id": message_id, "parts": voice["parts"]}
             if not self._summaries.add(job, data, wanted["hermes"], wanted["hermes_home"]):
                 logger.warning("bridge: no voice summary, too many wait")
         return message_id
@@ -753,6 +777,8 @@ class Bridge:
                     await self._nap(min(MAX_WAIT - waited, 30))
                     return None
             data, why = await self._media_data(media, s["media"]["max_bytes"])
+            if self.links.left_out(item["sender"], item["time"]):  # as in `_post_voice`
+                return None
         if data is None:
             logger.warning("bridge: a %s went as text (%s)", media["kind"], why)
             return await self._post(self._media_text(item, why), thread_id)
@@ -892,6 +918,9 @@ class Bridge:
         caption = _fit([head, line, VOICE_ABOUT.format(about), VOICE_ASK.format(ask) if ask else "", *tail],
                        LIMIT_CAPTION)
         for attempt in (1, 2):
+            if self.links.post_of(*job["key"]) is None:  # its MAX message was deleted meanwhile
+                logger.info("bridge: a voice summary was dropped (the message was deleted)")
+                return
             try:
                 await asyncio.wait_for(self._client.edit_caption(job["chat_id"], job["message_id"], caption),
                                        timeout=self._timeout)
@@ -934,7 +963,7 @@ class Bridge:
             if item is None:  # every chat left waits for its topic
                 await self._nap(max(min(self._deferred.values()) - now, 0.001))
                 continue
-            if item["sender"] is not None and self.links.is_hidden(item["sender"]):
+            if item["sender"] is not None and self.links.left_out(item["sender"], item["time"]):
                 self._drop_hidden()
                 continue
             if item["key"] in self._doomed:  # deleted in MAX while a post of it failed
@@ -1010,11 +1039,13 @@ class Bridge:
             return
         if item.get("kind") == "seed":
             self._remove(item)
-            if not any(it.get("kind") == "seed" for it in self._queue):
+            if self._seed_listed and not any(it.get("kind") == "seed" for it in self._queue):
                 self.links.put("seeded", str(self._settings["chat_id"]))
                 logger.info("bridge: topics of recent chats are open")
             return
-        if item["key"] in self._doomed:  # deleted in MAX while its topic was being opened: never posted
+        # deleted in MAX, or its sender hidden, while its topic was being opened: never posted
+        if item["key"] is not None and (item["key"] in self._doomed
+                                        or self.links.left_out(item["sender"], item["time"])):
             return self._drop(item)
         message_id = await self._send(item, thread)
         if message_id is GONE:
@@ -1203,7 +1234,7 @@ class Bridge:
             return
         tg, me = self._settings["chat_id"], adapter.me().get("id")
         border = int(self._clock() * 1000) - SEED_DAYS * 24 * 3600 * 1000
-        marker, pushed = None, 0
+        marker, pushed, self._seed_listed = None, 0, False
         try:
             for _ in range(SEED_PAGES):
                 page = await asyncio.wait_for(adapter.fetch_chats(marker=marker), timeout=self._timeout)
@@ -1229,6 +1260,7 @@ class Bridge:
         except Exception as exc:  # the next settings try again
             logger.warning("bridge: opening topics failed to list chats (%s)", type(exc).__name__)
             return
+        self._seed_listed = True
         if not pushed:
             self.links.put("seeded", str(tg))
         logger.info("bridge: opening %d topics", pushed)
@@ -1509,7 +1541,9 @@ class Bridge:
         if self.links.is_hidden(message["sender"]):  # nothing new reaches the topic from a hidden sender
             return
         if self._queued_item(key) is None and self._editable(key) is None:
-            return  # never posted: a summary, an upload with no answer, not the bridge's message
+            if key in self._preparing:  # about to be queued: corrected once its post is there
+                self._late_edits[key] = message
+            return  # else never posted: a summary, an upload with no answer, not the bridge's message
         adapter = self._conn.adapter
         chat = await self._chat(adapter, key[0]) if adapter is not None else None
         if chat is None:
@@ -1523,6 +1557,7 @@ class Bridge:
         if item is not None:  # changed in place: the pump finds the same item
             item.pop("media", None)
             item.update(new)
+            self._late_edits.pop(key, None)  # an older edit must not replace this one after the post
             return
         post = self._editable(key)
         if post is None:
@@ -1554,7 +1589,9 @@ class Bridge:
             return
         post = self.links.post_of(*key)
         if post is None:
-            return  # never posted: nothing to take back, and no row for it (its time is not known)
+            if key in self._preparing:  # about to be queued: the pump drops it
+                self._doomed.add(key)
+            return  # else never posted: nothing to take back, and no row for it (its time is not known)
         chat_id, message_id = post["tg_chat_id"], post["tg_message_id"]
         if self._clock() - post["created"] < DELETE_POST_SECONDS and await self._telegram_step(
                 lambda: self._client.delete_messages(chat_id, [message_id]), "deleting a post"):

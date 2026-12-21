@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased — the open review comments of 0.4.1–0.10.0
+Bridge, messages that could land where they should not:
+- `chat_id` of the bridge changed while messages waited: they went to the new chat, and a post on its way could
+  leave a link there. What waits (and an answer naming a person) is now dropped, the post on its way is
+  stopped. Another topic of the same group still gets what waited.
+- `!вернуть` brought back what the person wrote while hidden, when the bridge had not seen it yet (a gap in the
+  MAX connection) or had it waiting in a stopped queue. The time of `!вернуть` is kept (`shown_at:<MAX user>` in
+  `state` of `bridge.db`), older messages stay in MAX.
+- `!скрыть` during the download of a voice message, photo or file, or while the topic of a new chat is being
+  opened, now holds for that message too.
+- A message deleted in MAX while the bridge was still asking MAX for its chat or its sender's name was posted and
+  stayed; now it is never posted. An edit in the same moment is no longer lost.
+- A voice message deleted in MAX whose post Telegram refused to delete: the summary, ready later, put the sender
+  and the text back over "🗑 Удалено в MAX". Now it is dropped.
+
+Also:
+- Nothing written in Telegram went to MAX with a real Telegram message: python-telegram-bot gives `photo=()` when
+  there is no photo, and the hook took it for one (`not_text` in a group, "not sent" in a direct chat).
+- A person in `moderator_ids` only can use `!скрыть` and `!вернуть` in the direct-chat layout too (they were
+  silently ignored); still nothing of theirs goes to MAX.
+- Turning on a direct chat: when MAX gave only a part of the chat list, the rest is read with the next settings,
+  not forgotten.
+- `hermes max-messenger stop` says "stopped" only when the sidecar let go of its lock, so `login`, `logout` or
+  `start` right after it no longer answer `sidecar_running`.
+
 ## 0.10.1 (2026-12-04) — speech-to-text at its new address in Hermes 0.23.6
 - Hermes 0.23.6 moved speech-to-text from `tools.transcription_tools` to
   `speech.transcription.transcriber` (same `transcribe_audio`). The voice summary now imports the new

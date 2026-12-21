@@ -248,15 +248,8 @@ def _start(data_dir: Path) -> int:
     return 1
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 def _stop(data_dir: Path) -> int:
+    from ..sidecar import lifecycle  # flock: linux and macos only
     resp = _ping(data_dir)
     if resp.get("status") == "sidecar_down":
         print("The sidecar is not running.")
@@ -266,16 +259,16 @@ def _stop(data_dir: Path) -> int:
         return 1
     pid = resp["pid"]
     os.kill(pid, signal.SIGTERM)
-    socket_path = data_dir / client.SOCKET_NAME
     deadline = time.monotonic() + STOP_WAIT
     while time.monotonic() < deadline:
-        # A clean stop removes the socket; it takes a few seconds (the MAX connection closes first).
-        gone = not socket_path.exists()
-        died = not _alive(pid) and _ping(data_dir).get("status") == "sidecar_down"
-        if gone or died:
-            print("The sidecar is stopped.")
-            return 0
-        time.sleep(0.2)
+        # The socket goes first, the MAX connection closes after it (a few seconds). Only the free lock lets
+        # `login`, `logout` and `start` go on.
+        try:
+            with lifecycle.hold_lock(data_dir):
+                print("The sidecar is stopped.")
+                return 0
+        except lifecycle.Busy:
+            time.sleep(0.2)
     print(f"The sidecar (pid {pid}) is still stopping. Check `hermes max-messenger status`.")
     return 1
 

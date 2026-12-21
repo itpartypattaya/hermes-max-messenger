@@ -72,8 +72,8 @@ def _number(value):
 
 
 def _media_of(message) -> dict:
-    """The kinds of media a Telegram message carries itself."""
-    return {kind: getattr(message, kind, None) for kind in MEDIA if getattr(message, kind, None) is not None}
+    """The kinds of media a Telegram message carries itself (one without a photo has `photo=()`, not None)."""
+    return {kind: getattr(message, kind) for kind in MEDIA if getattr(message, kind, None)}
 
 
 def _file(kind, value) -> dict:
@@ -170,7 +170,7 @@ def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_
         log("bridge_dm", status="disabled")
         return say(DISABLED)
     user_id = str(getattr(getattr(event, "source", None), "user_id", "") or "")
-    if user_id not in bridge["allowed_user_ids"] or message_id is None:
+    if user_id not in bridge["moderator_ids"] or message_id is None:  # everyone allowed is a moderator too
         log("bridge_dm", status="not_allowed")
         return None
 
@@ -198,6 +198,9 @@ def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_
     if any(line.lstrip().startswith("!") for line in lines):
         return _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user_id, data_dir=data_dir, call=call,
                         say=say, sync=sync, log=log)
+    if user_id not in bridge["allowed_user_ids"]:  # a moderator: commands only, nothing to MAX
+        log("bridge_dm", status="not_allowed")
+        return None
     if any(line.lstrip().startswith("/") for line in lines):
         log("bridge_dm", status="slash")
         return say(SLASH)

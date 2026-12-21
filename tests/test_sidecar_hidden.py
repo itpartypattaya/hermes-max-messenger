@@ -20,7 +20,7 @@ import sqlite3
 import unittest
 
 from _helpers import sidecar_module
-from test_sidecar_bridge import (DM, GROUP, ME, OTHER, PEER, T0, TG_CHAT, TG_THREAD, BridgeCase, msg)
+from test_sidecar_bridge import (DM, GROUP, ME, OTHER, PEER, T0, TG_CHAT, TG_THREAD, BridgeCase, msg, settings)
 
 bridge_mod = sidecar_module("bridge")
 links_mod = sidecar_module("links")
@@ -173,6 +173,45 @@ class UnhideTest(HiddenCase):
         self.assertTrue(any("после возврата" in t for t in texts))
         self.assertFalse(any("пока скрыт" in t for t in texts), texts)
 
+    def test_what_came_while_hidden_and_max_was_away_stays_out_after_unhide(self):
+        self.configure()
+        self.incoming(msg(1, DM, PEER, "реклама", t=T0 + 1))
+        post = self.post_of(DM, 1)
+        self.command(post)
+        self.clock.t = T0 + 20
+        self.max.add(msg(2, DM, PEER, "пока скрыт", t=T0 + 10))  # MAX away: the bridge has not seen it
+        self.command(post, command="unhide")
+        self.max.add(msg(3, DM, PEER, "после возврата", t=T0 + 30))
+        self.go(self.bridge.on_ready())
+        self.go(self.bridge.idle())
+        self.assertFalse(any("пока скрыт" in t for t in self.texts()), self.texts())
+        self.assertTrue(any("после возврата" in t for t in self.texts()), self.texts())
+
+    def test_what_waited_in_a_stopped_queue_over_hide_and_unhide_stays_out(self):
+        self.configure()
+        self.incoming(msg(1, DM, PEER, "реклама", t=T0 + 1))
+        post = self.post_of(DM, 1)
+        self.wire.errors = [contract.TelegramError(403)]  # posting stops: the next ones wait in the queue
+        self.incoming(msg(2, DM, PEER, "ждало в очереди", t=T0 + 2), msg(3, GROUP, OTHER, "чужое", t=T0 + 3))
+        self.command(post)
+        self.clock.t = T0 + 20
+        self.command(post, command="unhide")
+        self.configure(token="123456:NEW-TOKEN")  # posting goes on
+        self.incoming(msg(4, DM, PEER, "после возврата", t=T0 + 30))
+        self.assertFalse(any("ждало в очереди" in t for t in self.texts()), self.texts())
+        self.assertTrue(any("чужое" in t for t in self.texts()), self.texts())
+        self.assertIn("после возврата", self.texts()[-1])
+
+    def test_unhide_of_someone_who_was_not_hidden_drops_nothing(self):
+        self.configure()
+        self.incoming(msg(1, DM, PEER, "первое", t=T0 + 1))
+        self.clock.t = T0 + 20
+        self.max.add(msg(2, DM, PEER, "пока MAX был недоступен", t=T0 + 10))
+        self.command(self.post_of(DM, 1), command="unhide")
+        self.go(self.bridge.on_ready())
+        self.go(self.bridge.idle())
+        self.assertIn("пока MAX был недоступен", self.texts()[-1])
+
     def test_unhide_works_as_a_reply_to_the_bots_answer(self):
         self.configure()
         self.incoming(msg(1, DM, PEER, "реклама", t=T0 + 1))
@@ -203,6 +242,21 @@ class UnhideTest(HiddenCase):
         self.command(post)
         self.command(post)
         self.assertIn("уже скрыт", self.answers()[-1]["text"])
+
+
+class AnotherChatTest(HiddenCase):
+    def test_an_answer_naming_a_person_does_not_go_to_another_chat(self):
+        self.configure()
+        self.incoming(msg(1, DM, PEER, "реклама", t=T0 + 1))
+        post = self.post_of(DM, 1)
+
+        async def command_then_move():  # the command is taken, its answer still waits when the settings come
+            await self.bridge.command({"tg_chat_id": TG_CHAT, "tg_message_id": CMD, "reply_to": post,
+                                       "command": "hide", "block": False})
+            await self.bridge.configure(settings(chat_id=TG_CHAT - 1))
+        self.go(command_then_move())
+        self.go(self.bridge.idle())
+        self.assertEqual([p["text"] for p in self.wire.posts if p["chat_id"] == TG_CHAT - 1], [])
 
 
 class TargetTest(HiddenCase):

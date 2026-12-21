@@ -20,7 +20,8 @@ import unittest
 
 from _fake_max import FakeConnection
 from _helpers import sidecar_module
-from test_sidecar_bridge import (DM, GROUP, OTHER, PEER, T0, TG_CHAT, TG_THREAD, BridgeCase, FakeTelegram, msg)
+from test_sidecar_bridge import (DM, GROUP, OTHER, PEER, T0, TG_CHAT, TG_THREAD, BridgeCase, FakeTelegram, msg,
+                                 settings)
 
 bridge_mod = sidecar_module("bridge")
 links_mod = sidecar_module("links")
@@ -163,6 +164,49 @@ class VoiceTest(VoiceCase):
         written = "\n".join(logs.output) + "\n".join(self.texts())
         for secret in ("oneme", "SECRET-SIGNATURE", "SECRET-TOKEN", "https://"):
             self.assertNotIn(secret, written)
+
+
+class MeanwhileTest(VoiceCase):
+    """What the owner changes while a voice message is being downloaded holds for that message too."""
+
+    def download_and(self, act, error=None):
+        """Live voice message 1; `act` runs while its file is being fetched, which then may fail."""
+        async def fetch(url):
+            await act()
+            await asyncio.sleep(0)
+            if error is not None:
+                raise error
+            return OGG
+        self.bridge._fetch = fetch
+        self.incoming(with_attaches(msg(1, DM, PEER, "слышно?", t=T0 + 1), voice()))
+
+    def test_a_sender_hidden_during_the_download_is_not_posted(self):
+        async def hide():
+            self.bridge.links.apply(TG_CHAT, 555, PEER, True)
+        for error in (None, TimeoutError()):
+            with self.subTest(error=error):
+                self.configure()
+                self.download_and(hide, error)
+                self.assertEqual(self.wire.posts, [], "neither the voice message nor its text")
+                self.assertTrue(self.bridge.links.seen(DM, 1), "handled: a catch-up does not bring it back")
+                self.restart()
+
+    def test_a_message_being_downloaded_for_one_chat_never_lands_in_another(self):
+        other_chat = TG_CHAT - 1
+
+        async def move():
+            moving.append(asyncio.ensure_future(self.bridge.configure(settings(chat_id=other_chat, thread_id=7))))
+            await asyncio.sleep(0)
+        moving = []
+        self.configure()
+        self.download_and(move, TimeoutError())  # the text version is what used to go to the new chat
+        self.go(asyncio.wait(moving))
+        self.go(self.bridge.idle())
+        self.assertEqual([p for p in self.wire.posts if p["chat_id"] == other_chat], [])
+        self.assertIsNone(self.bridge.links.lookup(other_chat, 7001), "no link of the old message in the new chat")
+        self.clock.t += 60
+        self.incoming(msg(2, DM, PEER, "уже сюда", t=self.clock.t + 1))
+        self.assertEqual([p["chat_id"] for p in self.wire.posts if "уже сюда" in p["text"]], [other_chat])
 
 
 class VoiceSummaryTest(VoiceCase):

@@ -43,7 +43,7 @@ def config(**bridge_over):
 
 
 def quoted(message_id=SERVICE, thread_id=TOPIC_A, **media):
-    fields = {k: None for k in MEDIA_KINDS}
+    fields = {k: () if k == "photo" else None for k in MEDIA_KINDS}  # python-telegram-bot: no photo is ()
     fields.update(media)
     return types.SimpleNamespace(message_id=message_id, message_thread_id=thread_id, **fields)
 
@@ -57,7 +57,7 @@ def event(text="Буду в 18:00", *, thread_id=TOPIC_A, chat_id=DM, user_id=PE
                                    user_id=user_id, chat_type="dm")
     if quote == "service":
         quote = quoted(SERVICE, thread_id) if thread_id is not None else None
-    raw_fields = {k: None for k in MEDIA_KINDS}
+    raw_fields = {k: () if k == "photo" else None for k in MEDIA_KINDS}
     raw_fields.update(own_media)
     raw = types.SimpleNamespace(text=text if own is None and not own_media else own, caption=caption,
                                 reply_to_message=quote, forward_origin=forward, media_group_id=media_group_id,
@@ -127,6 +127,16 @@ class RoutingTest(DmCase):
         self.assertEqual(self.said(), [("bridge_say", {"tg_chat_id": DM, "thread_id": TOPIC_A, "tg_message_id": REPLY,
                                                        "text": "Буду в 18:00", "reply_to": None, "file": None})])
         self.assertLessEqual(self.calls.made[0][2], 2)
+        self.assertEqual(self.notices, [])
+
+    def test_a_message_without_a_photo_is_not_taken_for_a_photo(self):
+        e = event()
+        self.assertEqual(e.raw_message.photo, (), "as python-telegram-bot gives it")
+        voice = types.SimpleNamespace(file_id="v1", file_size=900)
+        self.hook()(event=e)
+        self.hook()(event=event("", voice=voice, message_type="voice"))
+        self.assertEqual([(args["text"], args["file"]) for _, args in self.said()],
+                         [("Буду в 18:00", None), ("", {"kind": "voice", "file_id": "v1", "size": 900})])
         self.assertEqual(self.notices, [])
 
     def test_own_topics_and_the_chat_without_a_topic_go_to_the_agent(self):
@@ -298,6 +308,19 @@ class CommandTest(DmCase):
         self.hook()(event=event("!скрыть", quote=quoted(POST_A, TOPIC_A)))
         self.assertEqual(self.said(), [("bridge_command", {"tg_chat_id": DM, "thread_id": TOPIC_A, "tg_message_id": REPLY,
                                                            "reply_to": POST_A, "command": "hide", "block": False})])
+
+    def test_a_moderator_who_may_not_write_to_max_hides_and_shows_senders_and_sends_nothing(self):
+        self.calls.answer = {"ok": True, "status": "done"}
+        hook = self.hook(config(allowed_user_ids=[], moderator_ids=[PERSON]))
+        for text in ("!скрыть", "!вернуть"):
+            self.assertEqual(hook(event=event(text, quote=quoted(POST_A, TOPIC_A)))["action"], "skip")
+        self.assertEqual([(op, args["command"]) for op, args in self.said()],
+                         [("bridge_command", "hide"), ("bridge_command", "unhide")])
+        self.calls.made.clear()
+        self.assertEqual(hook(event=event("Буду в 18:00"))["action"], "skip")
+        self.assertEqual(hook(event=event("", photo=photo()))["action"], "skip")
+        self.assertEqual(hook(event=event("!удалить", quote=quoted(7060, TOPIC_A)))["action"], "skip")
+        self.assertEqual(self.calls.made, [], "a moderator writes nothing to MAX and deletes nothing there")
 
     def test_a_command_without_a_reply_to_a_person_gets_a_hint(self):
         self.hook()(event=event("!скрыть"))

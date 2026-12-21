@@ -382,6 +382,84 @@ class DeleteTest(EditCase):
         self.assertTrue(first.get("deleted") and second.get("deleted"))
 
 
+class BeforeTheQueueTest(EditCase):
+    """MAX changes a message while the bridge still asks MAX for its chat or its sender's name."""
+
+    def setUp(self):
+        super().setUp()
+        self.max.chats[NEW_DM] = new_dialog()
+        self.m = msg(1, NEW_DM, OTHER_PERSON, "Паспорт 1234", t=T0 + 1)
+
+    def during(self, request, *events):
+        """`events` arrive while the next MAX `request` (chat, users) is on its way."""
+        original = getattr(self.max, request)
+
+        async def slow(arg):
+            setattr(self.max, request, original)
+            for event in events:
+                self.bridge.on_change(event)
+            for _ in range(20):
+                await asyncio.sleep(0)
+            return await original(arg)
+        setattr(self.max, request, slow)
+
+    def deletion(self):
+        return {"kind": "delete", "chat_id": NEW_DM, "message_ids": [1], "ttl": False}
+
+    def edition(self, text):
+        return {"kind": "edit", "message": {**self.m, "text": text, "status": "EDITED"}}
+
+    def shown_texts(self):
+        return "\n".join(p["text"] for p in self.shown())
+
+    def deleted_during(self, request):
+        self.during(request, self.deletion())
+        self.incoming(self.m)
+        self.assertFalse([p for p in self.wire.posts if "Паспорт" in p["text"]])
+        self.assertTrue(self.bridge.links.seen(NEW_DM, 1), "handled: a catch-up does not bring it back")
+
+    def test_a_message_deleted_while_its_chat_is_looked_up_is_never_posted(self):
+        self.deleted_during("chat")
+
+    def test_a_message_deleted_while_its_sender_is_looked_up_is_never_posted(self):
+        self.deleted_during("users")
+
+    def test_a_message_deleted_while_the_catch_up_prepares_it_is_never_posted(self):
+        self.max.add(self.m)
+        self.during("users", self.deletion())
+        self.go(self.bridge.on_ready())
+        self.go(self.bridge.idle())
+        self.assertFalse([p for p in self.wire.posts if "Паспорт" in p["text"]])
+        self.assertTrue(self.bridge.links.seen(NEW_DM, 1))
+
+    def test_a_message_edited_before_it_is_queued_ends_with_the_new_text(self):
+        self.during("users", self.edition("Паспорт 5678"))
+        self.incoming(self.m)
+        self.assertIn("Паспорт 5678", self.shown_texts())
+        self.assertNotIn("1234", self.shown_texts())
+
+    def test_an_edit_before_the_queue_does_not_undo_a_later_one(self):
+        self.bridge._telegram = "refused"  # posting stopped: the message waits in the queue after its lookups
+        self.during("users", self.edition("Паспорт 5678"))
+        self.incoming(self.m)
+        self.change(self.edition("Паспорт 9999"))
+        self.configure(token="123456:NEW-TOKEN")
+        self.assertIn("Паспорт 9999", self.shown_texts())
+        self.assertNotIn("5678", self.shown_texts())
+
+    def test_a_sender_hidden_while_their_topic_opens_is_never_posted(self):
+        original = EditingTelegram.create_forum_topic
+
+        async def open_and_hide(tele, chat_id, name):
+            self.bridge.links.apply(TG_DM, 555, OTHER_PERSON, True)
+            return await original(tele, chat_id, name)
+        EditingTelegram.create_forum_topic = open_and_hide
+        self.addCleanup(setattr, EditingTelegram, "create_forum_topic", original)
+        self.incoming(self.m)
+        self.assertFalse([p for p in self.wire.posts if "Паспорт" in p["text"]])
+        self.assertTrue(self.bridge.links.seen(NEW_DM, 1))
+
+
 class LinksTest(unittest.TestCase):
     def test_a_bridge_db_of_0_9_opens_and_its_rows_have_no_post_kind(self):
         import tempfile

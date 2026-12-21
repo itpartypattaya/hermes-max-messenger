@@ -7,8 +7,10 @@ What a user relies on:
   lock, so it is never removed from under a live sidecar;
 - a start that finds the lock held by a sidecar that never became ready gives up within its
   deadline instead of hanging a systemd unit or a terminal;
-- a clean stop removes the socket; the data dir is the owner's only.
+- a clean stop removes the socket; the data dir is the owner's only;
+- `stop` says "stopped" only when `login`, `logout` and `start` can go on, also when MAX closes slowly.
 """
+import io
 import json
 import os
 import signal
@@ -18,9 +20,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _helpers import POSIX, ROOT, plugin_module
 
+cli = plugin_module("cli")
 client = plugin_module("client")
 STUB = ROOT / "tests" / "_sidecar_stub.py"
 
@@ -41,8 +45,8 @@ class LifecycleTest(unittest.TestCase):
                 stream.close()
         self.tmp.cleanup()
 
-    def start(self, ready_timeout=5.0):
-        proc = subprocess.Popen([sys.executable, str(STUB), str(self.data_dir), str(ready_timeout)],
+    def start(self, ready_timeout=5.0, close_seconds=0.0):
+        proc = subprocess.Popen([sys.executable, str(STUB), str(self.data_dir), str(ready_timeout), str(close_seconds)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.procs.append(proc)
         return proc
@@ -107,6 +111,16 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertFalse((self.data_dir / client.SOCKET_NAME).exists())
         self.assertEqual(client.call(self.data_dir, "ping", {}, timeout=1)["status"], "sidecar_down")
+
+    def test_stop_waits_for_a_slow_close_so_login_can_follow_at_once(self):
+        from sidecar import lifecycle
+        self.start(close_seconds=1.5)
+        self.ping()
+        with mock.patch("sys.stdout", io.StringIO()) as out:
+            code = cli._stop(self.data_dir)
+        self.assertEqual((code, out.getvalue().strip()), (0, "The sidecar is stopped."))
+        with lifecycle.hold_lock(self.data_dir):  # what `login` and `logout` take first; Busy → `sidecar_running`
+            pass
 
     def test_the_data_dir_and_socket_are_the_owners_only(self):
         self.start()
