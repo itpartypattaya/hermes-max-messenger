@@ -20,7 +20,7 @@ import types
 import unittest
 from pathlib import Path
 
-from _helpers import plugin_module, sidecar_module
+from _helpers import on_loop, plugin_module, sidecar_module
 
 hooks_mod = plugin_module("hooks")
 drafts_mod = plugin_module("drafts")
@@ -106,11 +106,11 @@ class DmCase(unittest.TestCase):
 
     def hook(self, get_config=None, call=None):
         sync = types.SimpleNamespace(kick=lambda force=False: self.kicks.append(force))
-        return hooks_mod.make_hooks(
+        return on_loop(hooks_mod.make_hooks(
             lambda: self.data_dir, get_config or config(), drafts=drafts_mod.Drafts(), sync=sync,
             call=call or self.calls,
             notify=lambda bridge, reply_to, text, thread_id=None: self.notices.append((thread_id, reply_to, text)),
-        )["pre_gateway_dispatch"]
+        )["pre_gateway_dispatch"])
 
     def said(self):
         return [(op, args) for op, args, _ in self.calls.made]
@@ -276,8 +276,8 @@ class QuotedMaxTest(DmCase):
     def test_a_failure_in_the_hook_itself_keeps_a_message_in_a_topic_from_the_model(self):
         def broken_dir():
             raise OSError("no data dir")
-        hook = hooks_mod.make_hooks(broken_dir, config(), drafts=drafts_mod.Drafts(), call=self.calls,
-                                    notify=lambda *a, **k: None)["pre_gateway_dispatch"]
+        hook = on_loop(hooks_mod.make_hooks(broken_dir, config(), drafts=drafts_mod.Drafts(), call=self.calls,
+                                            notify=lambda *a, **k: None)["pre_gateway_dispatch"])
         self.assertEqual(hook(event=event(thread_id=OWN_TOPIC))["action"], "skip")
         self.assertIsNone(hook(event=event(thread_id=None, quote=None)))
 

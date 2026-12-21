@@ -15,10 +15,12 @@ Photos and files (`bridge.media`, 0.6.0): off unless the owner turns them on, si
 people land in the cloud of Telegram (in the group layout, before every member). The sidecar gets the
 size limit in bytes.
 """
+import contextvars
 import logging
 import shutil
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -178,23 +180,14 @@ class Sync:
 
     def kick(self, force=False):
         """From a hook or a tool: at most every `EVERY` seconds (`force`: now, for a sidecar that
-        said it has no settings), in a thread. Never raises."""
+        said it has no settings), in a thread: reading the token and looking for `hermes` too, in the
+        context of the caller, whose secret scope and profile they need. Never raises."""
         try:
             with self._lock:
                 now = self._clock()
                 if not force and self._last is not None and now - self._last < EVERY:
                     return
                 self._last = now
-            args, why = self._request()  # the secret scope is the caller's: read it here
-            if args is None:
-                self._log("bridge_sync", status=why)
-                return
-
-            def send():
-                try:
-                    self._send(args)
-                except Exception as exc:
-                    logger.warning("max-messenger bridge sync failed: %s", type(exc).__name__)
-            self._spawn(send)
+            self._spawn(partial(contextvars.copy_context().run, self.run))
         except Exception as exc:
             logger.warning("max-messenger bridge sync failed: %s", type(exc).__name__)

@@ -3,8 +3,10 @@
 The repo root is the plugin directory (its name has a hyphen), so it is loaded under a
 package name of our choosing, the way Hermes loads native plugins under a namespace.
 """
+import asyncio
 import importlib
 import importlib.util
+import inspect
 import os
 import sys
 from pathlib import Path
@@ -13,6 +15,19 @@ ROOT = Path(__file__).resolve().parent.parent
 PKG = "max_messenger_plugin_under_test"
 # The sidecar needs unix sockets and flock; the plugin declares `platforms: [linux, macos]`.
 POSIX = os.name == "posix"
+
+
+def on_loop(callback):
+    """A hook called as the gateway of Hermes does (`ainvoke_hook`): on an event loop, awaited when it gives an
+    awaitable. Returns its answer once what it left running in the background is done."""
+    async def main(**kwargs):
+        answer = callback(**kwargs)
+        if inspect.isawaitable(answer):
+            answer = await answer
+        while rest := asyncio.all_tasks() - {asyncio.current_task()}:
+            await asyncio.wait(rest)
+        return answer
+    return lambda **kwargs: asyncio.run(main(**kwargs))
 
 
 def sidecar_module(name):

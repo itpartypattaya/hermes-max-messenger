@@ -92,8 +92,9 @@ def _forward_line(origin):
     return (f"Переслано от {name}" if name else "Переслано"), False
 
 
-def handle(event, bridge, *, data_dir, call, notify, sync, log):
-    """The hook's answer for a message of the bridge's direct chat (see the module docstring)."""
+def handle(event, bridge, *, data_dir, call, notify, sync, log, defer):
+    """The hook's answer for a message of the bridge's direct chat (see the module docstring). Runs in a worker
+    thread; what the sidecar has to be asked is given to `defer`, to be run after the answer."""
     source = getattr(event, "source", None)
     thread = _number(getattr(source, "thread_id", None))
     reply_to = _number(getattr(event, "reply_to_message_id", None))
@@ -128,13 +129,17 @@ def handle(event, bridge, *, data_dir, call, notify, sync, log):
             if thread is not None and message_id is not None:
                 notify(bridge, message_id, QUOTED_MAX, thread)
             return SKIP
-        try:
-            _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_id, reply_to, bridge,
-                      data_dir=data_dir, call=call, notify=notify, sync=sync, log=log)
-        except Exception as exc:  # the person thinks it went: say it did not
-            log("bridge_dm_error", error_type=type(exc).__name__)
-            if message_id is not None:
-                notify(bridge, message_id, UNREADABLE, thread)
+
+        def attempt(step):
+            try:
+                step()
+            except Exception as exc:  # the person thinks it went: say it did not
+                log("bridge_dm_error", error_type=type(exc).__name__)
+                if message_id is not None:
+                    notify(bridge, message_id, UNREADABLE, thread)
+        attempt(lambda: _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_id, reply_to,
+                                  bridge, data_dir=data_dir, call=call, notify=notify, sync=sync, log=log,
+                                  defer=lambda step: defer(lambda: attempt(step))))
     except Exception as exc:  # fail closed: see the module docstring
         log("bridge_dm_error", error_type=type(exc).__name__)
         if thread is None and reply_to is None:
@@ -143,7 +148,7 @@ def handle(event, bridge, *, data_dir, call, notify, sync, log):
 
 
 def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_id, reply_to, bridge, *, data_dir, call, notify,
-              sync, log):
+              sync, log, defer):
     """A message in a bridge topic: to MAX, or a short answer why not. Its outcome is `skip` anyway."""
     def say(text):
         if message_id is not None:
@@ -197,7 +202,7 @@ def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_
     lines = text.splitlines()
     if any(line.lstrip().startswith("!") for line in lines):
         return _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user_id, data_dir=data_dir, call=call,
-                        say=say, sync=sync, log=log)
+                        say=say, sync=sync, log=log, defer=defer)
     if user_id not in bridge["allowed_user_ids"]:  # a moderator: commands only, nothing to MAX
         log("bridge_dm", status="not_allowed")
         return None
@@ -236,18 +241,22 @@ def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_
         file = _file(kind, own_media[kind])
     args = {"tg_chat_id": bridge["chat_id"], "thread_id": thread, "tg_message_id": message_id, "text": text,
             "reply_to": target, "file": file}
-    answer = call(data_dir, "bridge_say", args, CALL_TIMEOUT)
-    status = answer.get("status") if isinstance(answer, dict) else None
-    log("bridge_say", status=status, file=None if file is None else file["kind"])
-    if status in TAKEN:
-        return None
-    if status == "bridge_not_ready" and sync is not None:
-        sync.kick(force=True)
-    say(NOT_READY if status == "bridge_not_ready" else UNKNOWN if status in ("sidecar_timeout", "sidecar_lost")
-        else NOT_SENT)
+
+    def hand_over():
+        answer = call(data_dir, "bridge_say", args, CALL_TIMEOUT)
+        status = answer.get("status") if isinstance(answer, dict) else None
+        log("bridge_say", status=status, file=None if file is None else file["kind"])
+        if status in TAKEN:
+            return
+        if status == "bridge_not_ready" and sync is not None:
+            sync.kick(force=True)
+        say(NOT_READY if status == "bridge_not_ready" else UNKNOWN if status in ("sidecar_timeout", "sidecar_lost")
+            else NOT_SENT)
+    defer(hand_over)
 
 
-def _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user_id, *, data_dir, call, say, sync, log):
+def _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user_id, *, data_dir, call, say, sync, log,
+             defer):
     """`!…` in a bridge topic: a known command as a reply to a message of a person of this chat goes to
     the sidecar; anything else gets a hint. Nothing goes to MAX."""
     known = COMMANDS.get(text.strip().lower())
@@ -268,13 +277,16 @@ def _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user
     command, block = known
     args = {"tg_chat_id": bridge["chat_id"], "thread_id": thread, "tg_message_id": message_id,
             "reply_to": reply_to, "command": command, "block": block}
-    answer = call(data_dir, "bridge_command", args, CALL_TIMEOUT)
-    status = answer.get("status") if isinstance(answer, dict) else None
-    log("bridge_command", status=status, command=command)
-    if status in COMMAND_TAKEN:
-        return None
-    if command == "delete" and status in ("sidecar_timeout", "sidecar_lost"):  # it may be under way already
-        return say(DELETE_UNKNOWN)
-    if status == "bridge_not_ready" and sync is not None:
-        sync.kick(force=True)
-    say(COMMAND_NOT_READY if status == "bridge_not_ready" else COMMAND_NOT_DONE)
+
+    def hand_over():
+        answer = call(data_dir, "bridge_command", args, CALL_TIMEOUT)
+        status = answer.get("status") if isinstance(answer, dict) else None
+        log("bridge_command", status=status, command=command)
+        if status in COMMAND_TAKEN:
+            return
+        if command == "delete" and status in ("sidecar_timeout", "sidecar_lost"):  # it may be under way already
+            return say(DELETE_UNKNOWN)
+        if status == "bridge_not_ready" and sync is not None:
+            sync.kick(force=True)
+        say(COMMAND_NOT_READY if status == "bridge_not_ready" else COMMAND_NOT_DONE)
+    defer(hand_over)

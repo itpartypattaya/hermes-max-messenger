@@ -21,6 +21,8 @@ HANDOFF.md обновлять в каждой сессии, в той же се�
   моста в ветке Telegram — по-русски (сказано в README).
 - В `register()` нет сети, нет записи на диск и нет запуска процессов. Тулы sidecar не запускают.
 - Хуки возвращаются быстро и без I/O: упавший или долгий хук блокирует все тулы агента на 60 с.
+  `pre_gateway_dispatch` вызывается прямо в цикле событий gateway: он `async`, базу читает через
+  `asyncio.to_thread`, а sidecar спрашивает в фоне, уже после своего ответа.
 - Дочерние процессы из кода в процессе агента — только с `stdin=subprocess.DEVNULL`.
 - Секретов в argv, env и stdin sidecar нет.
 - Тесты: stdlib `unittest`, `py -3.12 -m unittest discover -s tests` (Windows) /
