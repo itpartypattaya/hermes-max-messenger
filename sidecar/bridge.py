@@ -681,7 +681,9 @@ class Bridge:
             running = [t for t in (self._task, self._reply_task, summaries) if t is not None and not t.done()]
             if not running:
                 return
-            await asyncio.shield(running[0])
+            await asyncio.wait({running[0]})
+            if not running[0].cancelled():  # new settings for another chat stop the pump: that is "stopped" too
+                running[0].result()
 
     def _took(self):
         self._telegram, self._failures = "ok", 0
