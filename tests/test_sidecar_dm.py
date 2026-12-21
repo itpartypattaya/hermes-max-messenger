@@ -305,6 +305,25 @@ class SeedTest(DmCase):
         texts = [p["text"] for p in self.wire.posts]
         self.assertEqual([x.split()[0] for x in texts], ["Переписка", "📇", "Переписка", "📇"], texts)
 
+    def test_a_chat_list_read_only_in_part_is_read_again_with_the_next_settings(self):
+        self.max.page_size, listing = 2, self.max.fetch_chats
+
+        async def second_page_fails(marker=None):
+            if marker is not None:
+                raise ConnectionError("MAX went away")
+            return await listing(marker)
+        self.max.fetch_chats = second_page_fails
+        self.configure()
+        self.assertIsNotNone(self.thread(DM), "what the first page gave is opened")
+        self.assertIsNone(self.thread(NAMESAKE_DM))
+        self.max.fetch_chats = listing
+        self.configure()
+        self.assertIsNotNone(self.thread(NAMESAKE_DM), "the dialog of the page that failed gets its topic")
+        self.assertEqual(len(self.wire.topics), 2)
+        listed = len(self.max.calls)
+        self.configure()
+        self.assertEqual(self.max.calls[listed:], [], "once every topic is open the list is not read again")
+
     def test_a_hidden_person_gets_no_topic(self):
         self.bridge.links.apply(TG_DM, 1, NAMESAKE, True)
         self.configure()

@@ -311,6 +311,19 @@ class PhotoAndFileTest(MediaCase):
         self.assertEqual(self.photos(), [])
         self.assertEqual(len([p for p in self.wire.posts if "voice" in p]), 1)
 
+    def test_a_sender_hidden_while_the_file_is_downloaded_is_not_posted(self):
+        self.configure()
+        served = self.served
+
+        async def hide_and_serve(url, **kw):
+            self.bridge.links.apply(TG_DM, 555, PEER, True)
+            return await served(url, **kw)
+        self.bridge._fetch = hide_and_serve
+        self.incoming(with_attaches(msg(1, DM, PEER, "подпись", t=T0 + 1), photo()))
+        self.assertEqual(self.photos(), [])
+        self.assertFalse([p for p in self.wire.posts if "подпись" in p["text"]])
+        self.assertTrue(self.bridge.links.seen(DM, 1))
+
     def test_the_download_is_bounded_by_the_configured_limit(self):
         self.configure(media={"max_bytes": 5 * MB})
         self.incoming(with_attaches(msg(1, DM, PEER, "", t=T0 + 1), photo()),

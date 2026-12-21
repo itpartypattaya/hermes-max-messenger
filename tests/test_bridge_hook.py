@@ -291,8 +291,9 @@ def telegram_reply(text, *, typed=None, own=None, **own_media):
     within 1.5 s are glued into one event whose `raw_message` is the first of them."""
     e = event(text=text, media_urls=["/home/x/.hermes/cache/audio/a.ogg"] if "Replied-to" in text else [],
               message_type="audio" if "Replied-to" in text else "text")
-    raw = {k: None for k in ("photo", "voice", "audio", "video", "document", "sticker", "video_note",
+    raw = {k: None for k in ("voice", "audio", "video", "document", "sticker", "video_note",
                              "animation", "contact", "location", "poll")}
+    raw["photo"] = ()  # python-telegram-bot: a message without a photo has an empty tuple, not None
     raw.update(own_media)
     e.raw_message = types.SimpleNamespace(text=own, caption=None, **raw)
     if typed is not None:
@@ -309,6 +310,13 @@ class AdapterShapeTest(HookCase):
         e = telegram_reply("Перезвоню вечером" + self.NOTE, typed="Перезвоню вечером", own="Перезвоню вечером")
         self.assertEqual(self.hook()(event=e)["action"], "skip")
         self.assertEqual(len(self.calls.made), 1)
+        args = self.calls.made[0][1]
+        self.assertEqual((args["text"], args["media"]), ("Перезвоню вечером", False))
+
+    def test_a_text_reply_without_a_photo_is_not_media(self):
+        e = telegram_reply("Перезвоню вечером", own="Перезвоню вечером")
+        self.assertEqual(e.raw_message.photo, (), "as python-telegram-bot gives a message without a photo")
+        self.hook()(event=e)
         args = self.calls.made[0][1]
         self.assertEqual((args["text"], args["media"]), ("Перезвоню вечером", False))
 

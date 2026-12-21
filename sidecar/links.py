@@ -10,7 +10,8 @@
 - `hidden`: MAX users whose messages stay out of the topic (`!скрыть`).
 - `commands`: Telegram messages already taken as a command, so a second delivery changes nothing.
 - `state`: when the bridge was turned on for its topic (`enabled_at`, MAX milliseconds), so turning
-  it on does not post the archive.
+  it on does not post the archive; when a sender was shown again (`shown_at:<MAX user>`), so what they
+  wrote before that stays out, also when it reaches the bridge only later (a gap, a waiting queue).
 - `topics` (0.5.0, the bridge in a direct chat with the bot): the Telegram topic of each MAX chat. A
   row is never dropped and never moved to another topic: a topic made again is a new row, and the
   old one stays with `current = 0`, so the hook keeps a topic the bridge left from the model too.
@@ -227,6 +228,10 @@ class Links:
     def is_hidden(self, max_user_id) -> bool:
         return self._db.execute("SELECT 1 FROM hidden WHERE max_user_id = ?", (max_user_id,)).fetchone() is not None
 
+    def left_out(self, max_user_id, time_ms: int) -> bool:
+        """A message that stays out of the topic: its sender is hidden, or it is older than the last `!вернуть`."""
+        return self.is_hidden(max_user_id) or time_ms <= int(self.get(f"shown_at:{max_user_id}") or 0)
+
     def hidden_count(self) -> int:
         return self._db.execute("SELECT count(*) FROM hidden").fetchone()[0]
 
@@ -246,6 +251,8 @@ class Links:
                                      (max_user_id, self._clock())).rowcount
             else:
                 changed = db.execute("DELETE FROM hidden WHERE max_user_id = ?", (max_user_id,)).rowcount
+                if changed:
+                    self.put(f"shown_at:{max_user_id}", str(int(self._clock() * 1000)))
             db.execute("COMMIT")
         except BaseException:
             db.execute("ROLLBACK")

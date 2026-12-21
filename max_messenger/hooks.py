@@ -64,7 +64,7 @@ def _reply_of(event):
             str(getattr(getattr(event, "message_type", None), "value", "text")) not in TEXT_TYPES)
         return typed, None, media
     own = raw.text if isinstance(raw.text, str) else getattr(raw, "caption", None)
-    media = any(getattr(raw, kind, None) is not None for kind in OWN_MEDIA)
+    media = any(getattr(raw, kind, None) for kind in OWN_MEDIA)  # a message without a photo has photo=()
     return typed, own if isinstance(own, str) else "", media
 
 

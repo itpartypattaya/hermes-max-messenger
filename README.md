@@ -282,7 +282,8 @@ such an event sends nothing, and you are asked to send replies one by one.
 ### Hide a sender: `!скрыть`, `!блок`, `!вернуть`
 Reply `!скрыть` (or `!блок`) to a message of a person: nothing from that MAX user comes into
 Telegram any more. MAX itself is not touched and nobody is blocked there; `!блок` only adds a
-reminder to block them by hand in the MAX app. `!вернуть` as a reply shows them again, from then on.
+reminder to block them by hand in the MAX app. `!вернуть` as a reply shows them again, from then on: what
+they wrote before it stays in MAX, also when it was still waiting to be posted.
 Allowed: `allowed_user_ids` and `moderator_ids`. One command per message. A command never goes to
 MAX; an unknown one gets a hint.
 
@@ -318,9 +319,7 @@ Not changed: posts of 0.9.1 and earlier (how they went is not known: deletion st
 messages of a hidden sender, and messages that went only into a summary post. A short Telegram pause
 (up to 10 s) is waited out once; a longer one, or any other failure, leaves the post as it is, with a
 line in the sidecar log, and the change is not tried again (MAX sends it once). Edits and deletions made
-while the sidecar was down are not carried over to posts already in the topic, and an edit or deletion
-made within a moment of the message itself (while the bridge still asks MAX for the sender's name) can
-be missed. Not checked live yet: whether a `WebClient` session gets edits and deletions of the other person
+while the sidecar was down are not carried over to posts already in the topic. Not checked live yet: whether a `WebClient` session gets edits and deletions of the other person
 at all (the 0.9.1 observer shows it).
 
 ### Voice summaries
