@@ -15,6 +15,18 @@ Bridge, messages that could land where they should not:
 - A voice message deleted in MAX whose post Telegram refused to delete: the summary, ready later, put the sender
   and the text back over "🗑 Удалено в MAX". Now it is dropped.
 
+The bridge hook no longer holds up Hermes:
+- While the sidecar hung, every message in a bridge topic stopped the whole gateway for up to 2 s (other chats
+  and tools too), a locked `bridge.db` for half a second or more. `pre_gateway_dispatch` is now async: the
+  database is read in a worker thread, and the sidecar gets the message in the background, after the hook has
+  answered. The person hears the same as before. Messages of one topic keep their order, one topic does not
+  wait for another.
+- The hook does not wait for the sidecar on purpose: while it runs, Hermes holds the session of the topic busy, and
+  a `/skill` command typed into a busy session goes to the model past the hook.
+- In a group, a request to the sidecar that failed with an error left the person without a word; now they read that
+  the message was not sent.
+- The hand-over of the settings (every ten minutes) reads the token in its thread, in the scope of the caller.
+
 Also:
 - Nothing written in Telegram went to MAX with a real Telegram message: python-telegram-bot gives `photo=()` when
   there is no photo, and the hook took it for one (`not_text` in a group, "not sent" in a direct chat).

@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _helpers import POSIX, plugin_module, sidecar_module
+from _helpers import POSIX, on_loop, plugin_module, sidecar_module
 
 hooks_mod = plugin_module("hooks")
 drafts_mod = plugin_module("drafts")
@@ -82,11 +82,11 @@ class HookCase(unittest.TestCase):
 
     def hook(self, get_config=None, call=None):
         sync = types.SimpleNamespace(kick=lambda force=False: self.kicks.append(force))
-        return hooks_mod.make_hooks(
+        return on_loop(hooks_mod.make_hooks(
             lambda: self.data_dir, get_config or config(), drafts=drafts_mod.Drafts(), sync=sync,
             call=call or self.calls,
             notify=lambda bridge, reply_to, text: self.notices.append((bridge["chat_id"], reply_to, text)),
-        )["pre_gateway_dispatch"]
+        )["pre_gateway_dispatch"])
 
 
 class ReplyHookTest(HookCase):

@@ -451,8 +451,10 @@ nothing asks for a code or a QR on its own.
   the server's disk.
 - **The bridge hook** `pre_gateway_dispatch` sees every incoming gateway message before
   authorization. It takes bridge topics and replies to bridge posts away from the model (see above)
-  and lets everything else through. It reads the sidecar's `bridge.db` and spends at most 2 s on the
-  sidecar.
+  and lets everything else through. It holds up nothing else in Hermes: `bridge.db` is read in a worker
+  thread, and the sidecar gets the message (2 s at most) in the background, after the hook has answered,
+  in the order the messages of a topic were written. If Hermes stops in those 2 s, a message may be lost
+  without a word: no `👍` and no note under it means look in MAX.
 - **Logs** hold codes, ids of drafts and counts. No message text, names, phone numbers, tokens or
   URLs.
 

@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _helpers import FakeCtx, load_plugin, plugin_module, sidecar_module
+from _helpers import FakeCtx, load_plugin, on_loop, plugin_module, sidecar_module
 
 bridge = plugin_module("bridge")
 hooks_mod = plugin_module("hooks")
@@ -201,9 +201,9 @@ class DispatchHookTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def make_hook(self, get_config, sync=None):
-        return hooks_mod.make_hooks(lambda: self.data_dir, get_config, drafts=drafts_mod.Drafts(),
-                                    sync=sync, call=lambda *a: {"ok": True, "status": "accepted"},
-                                    notify=lambda *a: None)["pre_gateway_dispatch"]
+        return on_loop(hooks_mod.make_hooks(lambda: self.data_dir, get_config, drafts=drafts_mod.Drafts(),
+                                            sync=sync, call=lambda *a: {"ok": True, "status": "accepted"},
+                                            notify=lambda *a: None)["pre_gateway_dispatch"])
 
     @staticmethod
     def event(chat_id=TG_CHAT, thread_id=TG_THREAD, reply_to="7001", user_id="100200300"):
