@@ -51,6 +51,26 @@ class ForwardToolTest(unittest.TestCase):
         self.assertLess(shown.index("Олег Петров"), shown.index("Соседи"), "from, then to")
         self.assertEqual(h.max.forwarded, [])
 
+    def test_the_tool_waits_longer_than_a_slow_max_may_take_to_forward(self):
+        # reading the source again and forwarding have a limit each; a forward still under way must not be
+        # reported as lost
+        h = ForwardHarness()
+        draft_id = h.forward()["draft_id"]
+        h.answer(draft_id, "once")
+        h.confirm(draft_id)
+        op, _, timeout = h.calls[-1]
+        self.assertEqual(op, "send")
+        self.assertGreater(timeout, 2 * h.sender._timeout)
+        text_draft = h.draft("привет")["draft_id"]
+        h.answer(text_draft, "once")
+        h.confirm(text_draft)
+        self.assertLessEqual(h.calls[-1][2], 10, "a text has one limit")
+
+    def test_the_time_of_the_message_says_its_time_zone(self):
+        h = ForwardHarness()
+        h.forward()
+        self.assertRegex(h.posted[0], r"\d\d\.\d\d \d\d:\d\d \(UTC[+-]\d\d:\d\d\)")
+
     def test_one_human_yes_on_the_card_is_one_forward(self):
         h = ForwardHarness()
         draft_id = h.forward()["draft_id"]

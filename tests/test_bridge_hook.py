@@ -6,14 +6,18 @@ What a person relies on:
 - a reply to a bridge post by anyone else never reaches the model either (Hermes would hand it the
   MAX text as reply context), and nothing goes to MAX;
 - everything else flows as usual: another chat or topic, no reply, a reply to a message that is not
-  a bridge post (or one forgotten after 90 days), the bridge switched off;
+  a bridge post (or one forgotten after 90 days);
+- with the bridge switched off its posts are still in the topic: a reply to one never reaches the model
+  either, and the person hears that nothing went to MAX;
 - a sidecar that is down, hung or not yet given the bridge settings: the reply still stays away
-  from the model, the person gets ❌ in the topic, and a sidecar without settings gets them again;
+  from the model, the person gets ❌ in the topic (⚠️ "unknown" when the sidecar may have taken it),
+  and a sidecar without settings gets them again;
   the hook gives up on the sidecar within 2 s, the rest of the gateway goes on;
 - a bridge database the hook cannot read keeps replies in the topic away from the model.
 
 The bridge posts are rows of a real `bridge.db` (`sidecar.links`); the sidecar is a fake `call`.
 """
+import re
 import socket
 import tempfile
 import threading
@@ -117,8 +121,20 @@ class ReplyHookTest(HookCase):
                   event(reply_to=None), event(reply_to=str(OTHER_MESSAGE)), event(reply_to=str(OLD_POST)),
                   event(reply_to="not-a-number"), types.SimpleNamespace()):
             self.assertIsNone(hook(event=e))
-        self.assertIsNone(self.hook(config(enabled=False))(event=event()))
         self.assertEqual(self.calls.made, [])
+
+    def test_with_the_bridge_switched_off_a_reply_to_its_post_is_kept_from_the_model(self):
+        hook = self.hook(config(enabled=False))
+        for text in ("Созвонимся в 18:00", "!скрыть"):
+            self.notices.clear()
+            self.assertEqual(hook(event=event(text=text))["action"], "skip", text)
+            self.assertEqual([(r, "выключен" in t) for _, r, t in self.notices], [(REPLY, True)], text)
+        self.notices.clear()
+        self.assertEqual(hook(event=event(user_id=MEMBER))["action"], "skip")
+        self.assertIsNone(hook(event=event(reply_to=str(OTHER_MESSAGE))))
+        self.assertIsNone(hook(event=event(reply_to=None)))
+        self.assertIsNone(self.hook(config(enabled=False, chat_id=""))(event=event()))
+        self.assertEqual((self.calls.made, self.notices), ([], []))
 
     def test_no_bridge_database_yet_means_no_bridge_post(self):
         (self.data_dir / "bridge.db").unlink()
@@ -136,7 +152,7 @@ class ReplyHookTest(HookCase):
 
 class SidecarTroubleTest(HookCase):
     def test_a_sidecar_that_is_down_still_keeps_the_reply_from_the_model_and_says_not_sent(self):
-        for status in ("sidecar_down", "sidecar_timeout", "error"):
+        for status in ("sidecar_down", "sidecar_incompatible", "error"):
             self.notices.clear()
             hook = self.hook(call=Calls({"ok": False, "status": status}))
             self.assertEqual(hook(event=event())["action"], "skip", status)
@@ -144,6 +160,24 @@ class SidecarTroubleTest(HookCase):
             chat_id, reply_to, text = self.notices[0]
             self.assertEqual((chat_id, reply_to), (TG_CHAT, REPLY))
             self.assertIn("❌", text)
+
+    def test_a_lost_answer_says_the_outcome_is_unknown_not_that_nothing_went(self):
+        # the sidecar may have taken the reply: "not sent, reply again" would send it twice
+        for status in ("sidecar_timeout", "sidecar_lost"):
+            self.notices.clear()
+            hook = self.hook(call=Calls({"ok": False, "status": status}))
+            self.assertEqual(hook(event=event())["action"], "skip", status)
+            self.assertIn("неизвест", self.notices[0][2])
+            self.assertNotIn("Не отправлено", self.notices[0][2])
+
+    def test_what_does_not_pass_by_itself_comes_with_the_command_that_mends_it(self):
+        for status, commands in (("sidecar_down", ["start"]), ("sidecar_incompatible", ["stop", "start"])):
+            for text in ("Созвонимся в 18:00", "!скрыть"):
+                self.notices.clear()
+                self.hook(call=Calls({"ok": False, "status": status}))(event=event(text=text))
+                said = self.notices[0][2]
+                self.assertEqual(re.findall(r"hermes max-messenger (\w+)", said), commands)
+                self.assertNotIn("позже", said)
 
     def test_a_sidecar_without_the_settings_gets_them_again(self):
         hook = self.hook(call=Calls({"ok": False, "status": "bridge_not_ready"}))
@@ -175,7 +209,7 @@ class SidecarTroubleTest(HookCase):
                 server.close()
         self.assertEqual(answer["action"], "skip")
         self.assertLess(spent, 2.5)
-        self.assertIn("❌", self.notices[0][2])
+        self.assertIn("неизвест", self.notices[0][2])
 
 
 BOT_POST = 7050       # an answer of the bot in the topic (no MAX message behind it)
@@ -325,6 +359,15 @@ class AdapterShapeTest(HookCase):
         e.raw_message.caption = "подпись"
         self.hook()(event=e)
         self.assertIs(self.calls.made[0][1]["media"], True)
+
+    def test_a_reply_with_a_link_behind_a_word_goes_with_the_address(self):
+        own = "👍 Подробности на сайте"
+        link = types.SimpleNamespace(type="text_link", offset=18, length=5, url="https://example.org/x")
+        e = telegram_reply("👍 Подробности на сайте (https://example.org/x)", own=own)
+        e.raw_message.entities = [types.SimpleNamespace(type="bold", offset=0, length=2, url=None), link]
+        self.hook()(event=e)
+        self.assertEqual([a["text"] for _, a, _ in self.calls.made], ["👍 Подробности на сайте (https://example.org/x)"])
+        self.assertEqual(self.notices, [])
 
     def test_two_replies_glued_together_send_nothing_and_say_so(self):
         e = telegram_reply("Да, жду\nНет, не смогу", own="Да, жду")

@@ -28,7 +28,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from _fake_max import FakeConnection
+from _fake_max import FakeConnection, fake_format
 from _helpers import sidecar_module
 from test_sidecar_bridge import (CHANNEL, DM, GROUP, ME, OTHER, PEER, SAVED, T0, TOKEN, Clock, FakeMaxChats,
                                  FakeTelegram, TelegramWire, chat, ms, msg, user)
@@ -78,9 +78,9 @@ class DmMax(FakeMaxChats):
         return chats[: self.page_size]
 
     def canonical(self, text):
-        return text, []
+        return fake_format(text)
 
-    async def send_message(self, chat_id, text, reply_to=None, attachment=None):
+    async def send_message(self, chat_id, text, reply_to=None, attachment=None, literal=False):
         self.calls.append(("send_message", chat_id))
         self.sent.append((chat_id, text, reply_to, None if attachment is None else attachment["kind"]))
         if attachment is not None:
@@ -92,7 +92,8 @@ class DmMax(FakeMaxChats):
         kind = {"photo": "PHOTO", "document": "FILE", "audio": "FILE", "video": "VIDEO", "voice": "AUDIO"}
         attaches = [] if attachment is None or self.drop_attachment else [{"type": kind[attachment["kind"]]}]
         link = {"type": "REPLY", "message": {"id": reply_to}} if reply_to else None
-        kept = {"id": self._next, "chat_id": chat_id, "sender": ME, "text": text, "elements": [],
+        text, elements = (text, []) if literal else fake_format(text)  # as PyMax does before sending
+        kept = {"id": self._next, "chat_id": chat_id, "sender": ME, "text": text, "elements": elements,
                 "link": link, "attaches": attaches, "time": ms(T0)}
         self.store[(chat_id, self._next)] = kept
         return dict(kept)
@@ -219,6 +220,56 @@ class DmCase(unittest.TestCase):
         return [p for p in self.wire.posts if p["reply_to"] == message_id]
 
 
+class MaxAwayTest(DmCase):
+    def away(self, state):
+        self.bridge._conn.state = state
+
+    def test_max_gone_for_long_is_said_in_the_topic_of_the_last_message_never_outside_topics(self):
+        self.away("disconnected")
+        self.configure()
+        self.assertEqual(self.wire.posts, [], "no topic yet: nowhere to say it")
+        self.away("ready")
+        self.go(self.bridge.on_ready())
+        self.incoming(msg(1, DM, PEER, "раз", t=T0 + 1), msg(2, GROUP, OTHER, "два", t=T0 + 2))
+        self.clock.t += 10
+        self.incoming(msg(3, DM, PEER, "три", t=T0 + 3))
+        before = len(self.wire.posts)
+        self.away("disconnected")
+        self.go(self.bridge.on_down())
+        self.go(self.bridge.idle())
+        said = self.wire.posts[before:]
+        self.assertEqual([p["thread_id"] for p in said], [self.thread(DM)])
+        self.assertIn("hermes max-messenger reconnect", said[0]["text"])
+
+    def test_an_answer_never_promises_later_when_waiting_does_not_help(self):
+        self.configure()
+        thread = self.thread(DM)
+        for i, (state, command) in enumerate((("auth_required", "hermes max-messenger login"),
+                                              ("disconnected", "hermes max-messenger reconnect"),
+                                              ("reconnecting", None))):
+            self.away(state)
+            self.say("Буду в 18", thread=thread, message_id=100 + i)
+            text = self.answers(100 + i)[0]["text"]
+            self.assertIn("Не отправлено", text)
+            self.assertEqual("позже" in text, command is None, text)
+            self.assertIn(command or "сейчас не подключён", text)
+        self.assertEqual(self.max.sent, [])
+
+
+class LiteralTest(DmCase):
+    def test_signs_of_markup_reach_max_as_they_were_written(self):
+        self.configure()
+        for i, text in enumerate(("размер 5*6*7", "# 1 в списке", "> цитата", "__init__ и `код`", "[а](б)")):
+            self.say(text, message_id=100 + i)
+            self.assertEqual([m["text"] for m in self.max.store.values()][-1], text)
+            self.assertEqual([m["elements"] for m in self.max.store.values()][-1], [])
+        self.wire.files["f"] = (b"PDF", "documents/f.pdf")
+        self.say("чек *5*", message_id=200, file={"kind": "document", "file_id": "f", "size": 3})
+        self.assertEqual([m["text"] for m in self.max.store.values()][-1], "чек *5*")
+        self.assertEqual({r["emoji"] for r in self.wire.reactions}, {"👍"}, "each read back the same")
+        self.assertEqual(len(self.wire.reactions), 6)
+
+
 class LayoutTest(DmCase):
     def test_the_old_operation_does_not_take_a_direct_chat_and_the_new_one_does_not_take_a_group(self):
         answer = self.go(self.bridge.configure({"enabled": True, "chat_id": TG_DM, "thread_id": None,
@@ -323,6 +374,19 @@ class SeedTest(DmCase):
         listed = len(self.max.calls)
         self.configure()
         self.assertEqual(self.max.calls[listed:], [], "once every topic is open the list is not read again")
+
+    def test_a_bridge_turned_on_before_max_is_connected_opens_the_topics_once_it_is(self):
+        self.bridge._conn.state = "starting"
+        self.configure()
+        self.assertEqual(self.wire.topics, [])
+        self.bridge._conn.state = "ready"
+        self.go(self.bridge.on_ready())
+        self.go(self.bridge.idle())
+        self.assertEqual(sorted(t["name"] for t in self.wire.topics), ["Олег Петров", "Пётр"])
+        self.configure()
+        self.go(self.bridge.on_ready())
+        self.go(self.bridge.idle())
+        self.assertEqual(len(self.wire.topics), 2, "and only once")
 
     def test_a_hidden_person_gets_no_topic(self):
         self.bridge.links.apply(TG_DM, 1, NAMESAKE, True)

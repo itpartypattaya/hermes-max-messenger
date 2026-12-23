@@ -15,6 +15,18 @@ ROOT = Path(__file__).resolve().parent.parent
 PKG = "max_messenger_plugin_under_test"
 # The sidecar needs unix sockets and flock; the plugin declares `platforms: [linux, macos]`.
 POSIX = os.name == "posix"
+if not POSIX:
+    # The lock of the sidecar can be tested on Windows too: `msvcrt` stands in for `flock` (a second handle is
+    # refused, closing the file lets go).
+    import msvcrt
+    import types
+
+    def _flock(fd, flags):
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            raise BlockingIOError() from None
+    sys.modules.setdefault("fcntl", types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=_flock))
 
 
 def on_loop(callback):

@@ -22,7 +22,8 @@ kept in `_telegram_caption_text`); a text sent right before a photo is joined to
 (the event is the photo); texts sent close together are glued into one event whose `raw_message` is
 the first, with all typed texts in `_telegram_typed_text`; photos sent close together are glued too,
 without an album id. Answers of the hook go to the topic the person wrote in, never to the chat
-without a topic.
+without a topic. Two things of the adapter are done here too, so its text and the message can be compared:
+a word with a link behind it becomes "word (https://…)", which is also what goes to MAX (`own_text`).
 """
 from pathlib import Path
 
@@ -61,9 +62,55 @@ OTHER_CHAT = "❌ Не отправлено: это цитата из переп
 UNREADABLE = "❌ Не отправлено: не получилось разобрать сообщение. Отправьте его ещё раз отдельно."
 NOT_SENT = "❌ Не отправлено: мост в MAX сейчас не работает. Повторите позже."
 NOT_READY = "❌ Не отправлено: мост в MAX ещё запускается. Повторите через минуту."
+FIX = {  # what waiting does not mend, by the status of the request to the sidecar
+    "sidecar_down": "мост в MAX не запущен. Запустить — команда в терминале на машине Hermes:\n"
+                    "hermes max-messenger start",
+    "sidecar_incompatible": "плагин обновлён, а мост ещё работает в прежней версии. Команды в терминале на машине "
+                            "Hermes, по очереди:\nhermes max-messenger stop\nhermes max-messenger start",
+}
 UNKNOWN = "⚠️ Статус неизвестен: проверьте в MAX, ушло ли сообщение, прежде чем повторять."
 COMMAND_NOT_DONE = "❌ Команда не выполнена: мост в MAX сейчас не работает. Повторите позже."
 COMMAND_NOT_READY = "❌ Команда не выполнена: мост в MAX ещё запускается. Повторите через минуту."
+
+
+def not_done(status, what="Не отправлено", otherwise=NOT_SENT) -> str:
+    """The word to the person when the sidecar did not take a message or a command."""
+    return f"❌ {what}: {FIX[status]}" if status in FIX else otherwise
+
+
+def own_text(message) -> str:
+    """The text (or the caption) of a Telegram message with the address of every hidden link after its words, as
+    `expand_link_entities` of the Telegram adapter writes it (checked on Hermes 0.23.4 and 1.0.8)."""
+    text = getattr(message, "text", None)
+    entities = getattr(message, "entities", None)
+    if not text:
+        text, entities = getattr(message, "caption", None), getattr(message, "caption_entities", None)
+    if not isinstance(text, str):
+        return ""
+    units = text.encode("utf-16-le")  # Telegram counts UTF-16 units
+    found = []
+    for entity in entities or ():
+        url = getattr(entity, "url", None)
+        if str(getattr(entity, "type", "")).split(".")[-1].lower() != "text_link" or not isinstance(url, str):
+            continue
+        start, end = 2 * entity.offset, 2 * (entity.offset + entity.length)
+        if url.strip() and units[start:end].decode("utf-16-le").strip() != url.strip():
+            found.append((len(units[:end].decode("utf-16-le")), f" ({url.strip()})"))
+    for end, address in sorted(found, reverse=True):
+        if not text.startswith(address, end):
+            text = text[:end] + address + text[end:]
+    return text
+
+
+def _caption(event, caption: str) -> str:
+    """The person's words for their photo or file: its caption, after the text they sent right before it, which
+    the adapter puts in front. What else the adapter wrote there never goes to MAX: the text of a document (then
+    the words alone are in `CAPTION_ATTR`), and the note that Hermes could not take the file, always the last
+    paragraph and only when the event has no file."""
+    words = event.__dict__.get(CAPTION_ATTR, getattr(event, "text", None)) or ""
+    if not getattr(event, "media_urls", None):
+        words = words.rpartition("\n\n")[0]
+    return words if words.endswith(caption.strip()) else caption
 
 
 def _number(value):
@@ -164,11 +211,10 @@ def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_
         log("bridge_dm", status="no_raw_message")
         return say(UNREADABLE)
     own_media = _media_of(raw)
-    own_text = raw.text if isinstance(getattr(raw, "text", None), str) else ""
-    caption = raw.caption if isinstance(getattr(raw, "caption", None), str) else ""
+    own = own_text(raw)
     typed = getattr(event, TYPED_ATTR, None)
     event_text = str(getattr(event, "text", "") or "")
-    if not own_media and not own_text.strip() and not event_text.strip():
+    if not own_media and not own.strip() and not event_text.strip():
         log("bridge_dm", status="empty")
         return None
     if not bridge["enabled"]:
@@ -180,22 +226,16 @@ def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_
         return None
 
     if own_media:
-        # the caption to MAX: a document's own caption (its text is in front of `event.text`), else the
-        # event text when no quoted media put a cache note into it, else the message's own caption
-        if CAPTION_ATTR in getattr(event, "__dict__", {}):
-            text = str(event.__dict__[CAPTION_ATTR] or "")
-        elif quote is not None and _media_of(quote):
-            text = caption
-        else:
-            text = event_text
+        # quoted media put a cache note into the event text: then only the message's own caption
+        text = own if quote is not None and _media_of(quote) else _caption(event, own)
         glued = False
     else:
         if isinstance(typed, str):
             text = typed
-            glued = typed.strip() != own_text.strip()
+            glued = typed.strip() != own.strip()
         else:
-            text = own_text
-            if event_text.strip() != own_text.strip():
+            text = own
+            if event_text.strip() != own.strip():
                 log("bridge_dm", status="glued_unclear")
                 return say(ONE_BY_ONE)
             glued = False
@@ -251,7 +291,7 @@ def _in_topic(event, raw, quote, quote_info, quote_chat, topic, thread, message_
         if status == "bridge_not_ready" and sync is not None:
             sync.kick(force=True)
         say(NOT_READY if status == "bridge_not_ready" else UNKNOWN if status in ("sidecar_timeout", "sidecar_lost")
-            else NOT_SENT)
+            else not_done(status))
     defer(hand_over)
 
 
@@ -288,5 +328,6 @@ def _command(text, quote_info, topic, thread, message_id, reply_to, bridge, user
             return say(DELETE_UNKNOWN)
         if status == "bridge_not_ready" and sync is not None:
             sync.kick(force=True)
-        say(COMMAND_NOT_READY if status == "bridge_not_ready" else COMMAND_NOT_DONE)
+        say(COMMAND_NOT_READY if status == "bridge_not_ready"
+            else not_done(status, "Команда не выполнена", COMMAND_NOT_DONE))
     defer(hand_over)

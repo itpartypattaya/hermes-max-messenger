@@ -191,6 +191,8 @@ def call(socket_path, op: str, args: dict, timeout: float) -> dict:
         return failure("sidecar_incompatible")
     if resp.get("id") != req["id"] and resp.get("status") != "sidecar_incompatible":
         return failure("sidecar_incompatible")
+    if resp.get("status") == "unknown_op":  # a sidecar of another version, left running over an update of the plugin
+        return failure("sidecar_incompatible")
     if resp.get("status") in HINTS and "hint" not in resp:
         resp["hint"] = HINTS[resp["status"]]
     return resp

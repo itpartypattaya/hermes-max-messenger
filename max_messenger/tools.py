@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..sidecar import download
+from ..sidecar import send as sends
 from ..sidecar import story as stories
 from . import client, gate, notice, preview
 from .bridge import hermes_secret
@@ -25,6 +26,7 @@ CALL_TIMEOUT = 10.0  # the sidecar gives MAX 8 s per operation
 DOWNLOAD_TIMEOUT = download.WORST + 5  # a download the sidecar finishes in its own limits is never "lost"
 STORY_PREPARE_TIMEOUT = stories.PREPARE_WORST + 5  # ffmpeg makes the story picture (0.9.0)
 STORY_SEND_TIMEOUT = stories.PUBLISH_TIMEOUT + 5   # the upload of the picture and the story
+SEND_TIMEOUTS = {"forward": sends.FORWARD_WORST + 5, "story": STORY_SEND_TIMEOUT}  # by the kind of the draft
 TIMEOUTS = {"download": DOWNLOAD_TIMEOUT, "prepare_story": STORY_PREPARE_TIMEOUT}
 # tool → (sidecar operation, the arguments it may pass on)
 READ_TOOLS = {
@@ -261,7 +263,7 @@ def make_handlers(get_data_dir: Callable[[], Path], get_config: Callable, *,
             if off:
                 return off
         result = ask_sidecar("send", {"session_key": current["session_key"], "draft_id": draft_id},
-                             STORY_SEND_TIMEOUT if draft.kind == "story" else None)
+                             SEND_TIMEOUTS.get(draft.kind))
         if result.get("status") in ("sidecar_timeout", "sidecar_lost"):
             result["hint"] = SEND_LOST
         log("send_result", draft=draft_id[:6], status=result.get("status"))

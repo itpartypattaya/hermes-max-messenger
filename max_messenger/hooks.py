@@ -10,7 +10,8 @@ whole gateway, so what it reads or asks goes to a worker thread.
   reply nor the MAX text it quotes reaches the model. A reply by a person in
   `bridge.allowed_user_ids` goes to the sidecar (`bridge_reply`, 2 s at most), which sends it to MAX
   and shows the outcome on the reply; anyone else's reply goes nowhere. When the sidecar cannot
-  answer, the hook says "not sent" in the topic itself (`notice`). Hermes hands a message to the
+  answer, the hook says "not sent" or "unknown" in the topic itself (`notice`). With the bridge switched
+  off its posts are still there: a reply to one is taken too, and the person hears that nothing went. Hermes hands a message to the
   model when this hook raises, so inside the bridge topic a failure still answers `skip`. Any
   message first kicks the hand-over of the bridge settings to the sidecar (`bridge.Sync.kick`: at
   most every ten minutes, in a thread, never raises).
@@ -73,9 +74,9 @@ def _reply_of(event):
         media = bool(getattr(event, "media_urls", None)) or (
             str(getattr(getattr(event, "message_type", None), "value", "text")) not in TEXT_TYPES)
         return typed, None, media
-    own = raw.text if isinstance(raw.text, str) else getattr(raw, "caption", None)
+    own = dm.own_text(raw)
     media = any(getattr(raw, kind, None) for kind in OWN_MEDIA)  # a message without a photo has photo=()
-    return typed, own if isinstance(own, str) else "", media
+    return typed, own, media
 
 
 def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts: Drafts,
@@ -132,7 +133,9 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
             return
         if status == "bridge_not_ready" and sync is not None:
             sync.kick(force=True)
-        notify(bridge, reply_id, NOT_READY if status == "bridge_not_ready" else NOT_SENT)
+        notify(bridge, reply_id, NOT_READY if status == "bridge_not_ready"
+               else dm.UNKNOWN if status in ("sidecar_timeout", "sidecar_lost")
+               else dm.not_done(status, otherwise=NOT_SENT))
 
     def _command(bridge, text: str, reply_to: int, reply_id: int):
         """A "!" reply of a moderator: a known command → the sidecar; anything else → a hint."""
@@ -150,7 +153,8 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
             return
         if status == "bridge_not_ready" and sync is not None:
             sync.kick(force=True)
-        notify(bridge, reply_id, COMMAND_NOT_READY if status == "bridge_not_ready" else COMMAND_NOT_DONE)
+        notify(bridge, reply_id, COMMAND_NOT_READY if status == "bridge_not_ready"
+               else dm.not_done(status, "Команда не выполнена", COMMAND_NOT_DONE))
 
     def _reply_in_topic(event, bridge, reply_to: int, defer):
         """The group layout, in a worker thread: whether a reply in the bridge topic is the bridge's. What the
@@ -161,6 +165,11 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
                 return None
             user_id = str(getattr(event.source, "user_id", "") or "")
             reply_id = bridge_settings.number(getattr(event, "message_id", None))
+            if not bridge["enabled"]:
+                log("bridge_reply", status="disabled")
+                if user_id in bridge["moderator_ids"] and reply_id is not None:  # everyone allowed is one too
+                    notify(bridge, reply_id, dm.DISABLED)
+                return SKIP
             text, own, media = _reply_of(event)
             if any(line.lstrip().startswith("!") for line in text.splitlines()):
                 if user_id in bridge["moderator_ids"] and reply_id is not None:
@@ -208,7 +217,7 @@ def make_hooks(get_data_dir: Callable[[], Path], get_config: Callable, *, drafts
                 return dm.handle(event, bridge, data_dir=get_data_dir(), call=call, notify=notify, sync=sync, log=log,
                                  defer=jobs.append)
         else:
-            if not bridge["enabled"]:
+            if bridge["chat_id"] is None:
                 return None
             thread = "" if bridge["thread_id"] is None else str(bridge["thread_id"])
             if (str(getattr(source, "chat_id", "")) != str(bridge["chat_id"])

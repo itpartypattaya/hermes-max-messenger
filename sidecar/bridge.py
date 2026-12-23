@@ -18,7 +18,8 @@ What goes to the topic:
 - a voice message as a Telegram voice message (MAX gives OGG/Opus, `duration` in ms), the same first
   line and its length as the caption (1024 units at most). The file is fetched only right before its
   post, never for a summary. Any trouble with it (not fetched, not taken by Telegram, slow) posts the
-  text version instead, which says where to listen: one file never stops the bridge;
+  text version instead, which says where to listen: one file never stops the bridge. An upload with no
+  answer in time may have landed: nothing more is posted for it, as with a photo;
 - a voice message of `voice_summary.min_seconds` or more, once posted, gets two lines about it in its
   caption ("🤖 О чём" / "👉 Итог") from a short Hermes process (`voice_summary.py`), when the plugin
   turned that on; until then, or when it fails, the caption stays as it was;
@@ -46,14 +47,20 @@ failure or a crash means it is posted again later, never lost. Every other post 
 summary, answers) is remembered too, so the hook keeps replies to any of them away from the model.
 
 After a gap (the sidecar started, MAX reconnected, settings came after a start) the bridge reads the
-first page of chats and, in each chat with something newer than it handled, the last `history`
-messages. That is bounded on purpose: what lies outside it is not looked for, so the posts follow a
-note that messages may be missing.
+first page of chats and, in each chat with something newer than its boundary (`links.read_to`), the last
+`history` messages. That is bounded on purpose: what lies outside it is not looked for, so the posts follow a
+note that messages may be missing. Nor is anything older than `KEEP_SECONDS`: what the bridge handled then is
+forgotten. The boundary of a chat moves only once its history was read with nothing left to post, never with a
+live message: that one may be newer than a missed one. A chat (or the list) MAX did not give, and the chat of a
+live message that could not be prepared, are read again after a pause (`_miss`).
+
+MAX away for longer than the quick attempts, or asking for a new sign-in: said once in Telegram, with the command
+to run (`on_down`), in the topic of the group layout or in the topic of a direct chat that had the last message.
 
 A reply in the topic (`reply`): the plugin's hook has checked who wrote it; here it is matched to
 its MAX message through `links`, written to the send journal as `accepted` (keyed by the Telegram
 message, so a second delivery sends nothing) and answered at once; it is sent afterwards, one at a
-time, through `send.deliver`, the same path as agent sends. The outcome goes on the person's reply:
+time, through `send.deliver`, the same path as agent sends, and literally: `*` or `#` of a person is not markup. The outcome goes on the person's reply:
 a reaction when MAX has the message as sent (a bot may react only with emoji of a fixed Bot API list,
 ✅ is not among them), else a short answer (⚠️ / ❓ / ❌). Only text goes to MAX, and never a text
 with a line that starts with "!" (a command the hook did not take, maybe glued to a reply). The text of a reply lives in memory only;
@@ -74,6 +81,7 @@ import unicodedata
 from collections import deque
 
 from .contract import TelegramError
+from .links import KEEP_SECONDS
 from .media import fetch as fetch_file
 from .media import ogg_seconds, photo_name
 from .send import deliver
@@ -105,6 +113,15 @@ GAP_NOTE = ("MAX: мост какое-то время не работал. Ни�
 SUMMARY = ("MAX: ещё {count} сообщ. не уместились в ветку (здесь не больше {per_minute} в минуту), "
            "прочитайте их в MAX. От: {who}.")
 NO_NAME = "без имени"
+READ_AGAIN, READ_AGAIN_MAX = 30.0, 600.0  # pauses before asking MAX again for what it did not give
+RECONNECT = "Подключиться сразу — команда в терминале на машине Hermes:\nhermes max-messenger reconnect"
+SIGN_IN = ("Команды в терминале на машине Hermes, по очереди:\nhermes max-messenger stop\n"
+           "hermes max-messenger logout\nhermes max-messenger login\nhermes max-messenger start")
+DOWN = {  # said once in Telegram when the connection to MAX is gone for long, by its state
+    "disconnected": "⚠️ MAX не отвечает, мост пока не работает. Он пробует подключиться каждые 10 минут; пропущенные "
+                    f"сообщения придут, когда связь вернётся. {RECONNECT}",
+    "auth_required": f"⚠️ MAX требует войти в аккаунт заново, без этого мост не заработает. {SIGN_IN}",
+}
 SEND_TIMEOUT = 8.0
 SENDER_TIMEOUT = 1.0  # asking MAX whose old post it is, inside the hook's 2 s
 SENT_REACTION = "👍"
@@ -131,6 +148,10 @@ NOT_SENT = {  # failed_before_send, by reason
     "file_failed": "❌ Не отправлено: файл не дошёл до MAX. Отправьте ещё раз или из самого MAX.",
     "other_chat": "❌ Не отправлено: это цитата из переписки с другим человеком.",
     "empty": "❌ Не отправлено: пустое сообщение.",
+}
+AWAY = {  # `max_unavailable` when waiting alone does not help, or takes long, by the state of the connection
+    "disconnected": f"MAX не отвечает. Мост пробует подключиться каждые 10 минут, повторите после этого. {RECONNECT}",
+    "auth_required": f"MAX требует войти в аккаунт заново, само это не пройдёт. {SIGN_IN}\nПосле этого повторите.",
 }
 UNDO = " Вернуть — «!вернуть» ответом на это сообщение."
 SAID = {  # answers to commands
@@ -352,6 +373,8 @@ class Bridge:
         self._failed_creates, self._given, self._given_loaded = [], {}, False
         self._seed_listed = False  # `_seed` read the whole chat list: only then the last topic means `seeded`
         self._wake = asyncio.Event()  # set when something is queued: a pump waiting for a chat goes on
+        self._missed, self._again = set(), None  # chats to read again (None among them: the list), and the task
+        self._closed = False
         self._held = None  # (queue item, bytes): a downloaded file whose upload waits for Telegram
         # 0.10.0: the queue item being posted right now, and what MAX changed about it meanwhile: deleted
         # (keys) or edited (key → the message as edited), applied once its post is there
@@ -430,10 +453,8 @@ class Bridge:
         if changed and self._telegram == "refused":
             self._telegram, self._failures = "ok", 0
             logger.info("bridge: new settings, posting again")
-        if (layout == "dm" and self.links.get("seeded") != str(settings["chat_id"])
-                and not any(it.get("kind") == "seed" for it in self._queue)):
-            await self._seed()
-        elif layout == "dm" and not any(it.get("kind") == "seed" for it in self._queue):
+        await self._seed()
+        if layout == "dm" and not any(it.get("kind") == "seed" for it in self._queue):
             for chat_id in self.links.without_card(settings["chat_id"]):  # topics opened before cards (0.5.0)
                 self._push({"kind": "seed", "chat": chat_id, "key": None, "time": None, "who": None,
                             "sender": None, "voice": None, "text": None})
@@ -444,6 +465,7 @@ class Bridge:
             self._replies.extend({"report": r} for r in self._notices)
             self._notices = []
             self._kick_replies()
+        await self.on_down()
         return {"ok": True, "status": "ok", "bridge": self.state()}
 
     async def _drop_client(self):
@@ -467,6 +489,10 @@ class Bridge:
 
     def _since(self) -> int:
         return int(self.links.get("enabled_at") or 0)
+
+    def _boundary(self, chat_id) -> int:
+        """Every message of the chat up to this MAX time is handled, or not the bridge's to post."""
+        return max(self._since(), self.links.read_to(chat_id), int((self._clock() - KEEP_SECONDS) * 1000))
 
     def _leave_out(self, chat_id, message) -> bool:
         """A message of a hidden sender, or from before they were shown again: marked handled (so no catch-up
@@ -575,6 +601,7 @@ class Bridge:
 
     async def on_message(self, message):
         """A live message from the adapter (`model_dump()` with `chat_id`)."""
+        chat_id = None
         try:
             adapter = self._conn.adapter
             if not self._on() or adapter is None or not isinstance(message, dict):
@@ -589,68 +616,131 @@ class Bridge:
             self._preparing.add((chat_id, message_id))
             try:
                 chat = await self._chat(adapter, chat_id)
-                if chat is None or not self._allowed(chat) or self._leave_out(chat_id, message):
+                if chat is None:  # MAX refused to give it now
+                    return self._miss({chat_id})
+                if not self._allowed(chat) or self._leave_out(chat_id, message):
                     return
                 self._push(await self._item(adapter, message, chat))
             finally:
                 self._preparing.discard((chat_id, message_id))
             self._kick()
-        except Exception as exc:  # the catch-up after the next gap picks it up
+        except Exception as exc:  # its chat is read again
             logger.warning("bridge: an incoming message was not queued (%s)", type(exc).__name__)
+            if _int(chat_id):
+                self._miss({chat_id})
 
     async def on_ready(self):
-        """A new MAX connection: post what came while there was none."""
+        """A new MAX connection: open the topics the settings could not (they came before it), post what came
+        while there was none."""
+        self.links.put("outage", "")
         if self._on():
+            await self._seed()
             await self._catch_up()
             self._kick()
 
-    async def _catch_up(self):
+    async def on_down(self):
+        """The connection to MAX is gone for long, or needs a person: say so once (`_say_down`). Also asked with
+        every hand-over of the settings: the bridge may have had no token when it happened."""
+        state = self._conn.status()["state"]
+        if state in DOWN and self._on() and self.links.get("outage") != state:
+            self._replies.append({"down": state})
+            self._kick_replies()
+
+    async def _say_down(self, state):
+        if not self._on() or self._conn.status()["state"] != state or self.links.get("outage") == state:
+            return
+        chat_id, thread = self._settings["chat_id"], self._settings["thread_id"]
+        if self._dm():  # never outside a topic: there the chat is the person's own with the assistant
+            thread = self.links.latest_topic(chat_id)
+            if thread is None:
+                logger.warning("bridge: MAX is away (%s), and there is no topic to say it in", state)
+                return
+        message_id = await asyncio.wait_for(self._client.send_message(chat_id, DOWN[state], thread_id=thread),
+                                            timeout=self._timeout)
+        self.links.post(chat_id, message_id)
+        self.links.put("outage", state)
+
+    def _miss(self, chats=None):
+        """MAX did not give these chats (None: the list of chats) now: read them again after a pause."""
+        self._missed |= {None} if chats is None else chats
+        if self._again is None or self._again.done():
+            self._again = asyncio.get_running_loop().create_task(self._read_again())
+
+    async def _read_again(self):
+        pause = READ_AGAIN
+        while self._missed and not self._closed:
+            await self._sleep(pause)
+            pause = min(pause * 2, READ_AGAIN_MAX)
+            missed, self._missed = self._missed, set()
+            if not self._on() or self._conn.adapter is None:
+                return  # the next settings or connection read every chat anyway
+            await self._catch_up(None if None in missed else missed)
+            self._kick()
+
+    async def _catch_up(self, only=None):
+        """Queue what the bridge has not handled yet, of all chats or of `only` some (see the module docstring)."""
         adapter = self._conn.adapter
         if not self._on() or adapter is None:
             return
-        since = self._since()
         me = adapter.me().get("id")
         try:
             chats = await asyncio.wait_for(adapter.fetch_chats(), timeout=self._timeout)
         except Exception as exc:
             logger.warning("bridge: catching up failed to list chats (%s)", type(exc).__name__)
-            return
+            return self._miss(only)
         found, capped = [], set()
         for chat in chats:
-            if not _int(chat.get("id")) or not self._allowed(chat):
+            if not self._on():  # turned off meanwhile
+                return
+            if not _int(chat.get("id")) or not self._allowed(chat) or (only is not None and chat["id"] not in only):
                 continue
-            handled = max(since, self.links.last_time(chat["id"]) or 0)
-            if (chat.get("last_event_time") or 0) <= handled:
+            boundary = self._boundary(chat["id"])
+            if (chat.get("last_event_time") or 0) <= boundary:
                 continue
             try:
                 raw = await asyncio.wait_for(adapter.fetch_history(chat["id"], backward=self._history),
                                              timeout=self._timeout)
             except Exception as exc:
                 logger.warning("bridge: catching up failed to read a chat (%s)", type(exc).__name__)
+                self._miss({chat["id"]})
                 continue
             self._chats.setdefault(chat["id"], chat)
-            times = [m.get("time") for m in raw if _int(m.get("time"))]
-            if len(raw) >= self._history and times and min(times) > handled:
+            raw = [{**m, "chat_id": chat["id"]} for m in raw if _int(m.get("id")) and _int(m.get("time"))]
+            new = [m for m in raw if self._from_person(m, me) and m["time"] > boundary
+                   and not self.links.seen(chat["id"], m["id"]) and not self._leave_out(chat["id"], m)]
+            if not new:
+                if raw:
+                    self.links.set_read_to(chat["id"], max(m["time"] for m in raw))
+                continue
+            first = min(m["time"] for m in new)
+            if (len(raw) >= self._history and min(m["time"] for m in raw) > boundary
+                    and not any(m["time"] < first and self.links.seen(chat["id"], m["id"]) for m in raw)):
                 capped.add(chat["id"])  # the chat may hold more than the bridge reads
-            for m in raw:
-                m = {**m, "chat_id": chat["id"]}
-                if (_int(m.get("id")) and self._from_person(m, me) and m["time"] > since
-                        and (chat["id"], m["id"]) not in self._queued and not self.links.seen(chat["id"], m["id"])
-                        and not self._leave_out(chat["id"], m)):
+            for m in new:
+                if (chat["id"], m["id"]) not in self._queued:
                     found.append((m, chat))
                     self._preparing.add((chat["id"], m["id"]))
         if not found:
             return
         found.sort(key=lambda pair: pair[0]["time"])
-        if not self._dm():  # the direct chat gets no note outside a topic
-            self._push({"key": None, "time": None, "text": GAP_NOTE.format(history=self._history), "who": None,
-                        "sender": None, "voice": None})
+        noted = self._dm()  # the direct chat gets no note outside a topic
         for m, chat in found:
+            try:
+                item = await self._item(adapter, m, chat)
+            except Exception as exc:  # one message the bridge cannot make a post of does not hold up the others
+                logger.warning("bridge: catching up failed on a message (%s)", type(exc).__name__)
+                self._miss({chat["id"]})
+                self._preparing.discard((chat["id"], m["id"]))
+                continue
+            if not noted:
+                noted = True
+                self._push({"key": None, "time": None, "text": GAP_NOTE.format(history=self._history), "who": None,
+                            "sender": None, "voice": None})
             if self._dm() and chat["id"] in capped:
                 capped.discard(chat["id"])
                 self._push({"kind": "note", "chat": chat["id"], "key": None, "time": None, "who": None,
                             "sender": None, "voice": None, "text": HISTORY_NOTE.format(history=self._history)})
-            self._push(await self._item(adapter, m, chat))
+            self._push(item)
             self._preparing.discard((chat["id"], m["id"]))
         logger.info("bridge: catching up %d messages from %d chats", len(found), len({c["id"] for _, c in found}))
 
@@ -735,8 +825,14 @@ class Bridge:
                 logger.warning("bridge: telegram asked to wait %s s", exc.retry_after)
                 await self._sleep(exc.retry_after if exc.retry_after is not None else 5)
                 return None
+            if exc.timed_out:
+                logger.warning("bridge: a voice upload got no answer in time; not posted again")
+                return UNKNOWN
             logger.warning("bridge: a voice message went as text, not taken (%s)", exc.status)
             return await self._post(item["text"], thread_id)
+        except asyncio.TimeoutError:
+            logger.warning("bridge: a voice upload got no answer in time; not posted again")
+            return UNKNOWN
         except Exception as exc:
             logger.warning("bridge: a voice message went as text, not taken (%s)", type(exc).__name__)
             return await self._post(item["text"], thread_id)
@@ -1228,9 +1324,11 @@ class Bridge:
     async def _seed(self):
         """Turning on in a direct chat: a topic (and its first post, no archive) for every dialog of the
         last `SEED_DAYS` days, from every page of the chat list, but hidden people and the chat with
-        oneself. Topics already there are kept; `seeded` is stored once all are done."""
+        oneself. Topics already there are kept; `seeded` is stored once all are done, and then this does nothing.
+        Without MAX it waits for `on_ready`."""
         adapter = self._conn.adapter
-        if adapter is None:
+        if (adapter is None or not self._dm() or self.links.get("seeded") == str(self._settings["chat_id"])
+                or any(it.get("kind") == "seed" for it in self._queue)):
             return
         tg, me = self._settings["chat_id"], adapter.me().get("id")
         border = int(self._clock() * 1000) - SEED_DAYS * 24 * 3600 * 1000
@@ -1417,7 +1515,10 @@ class Bridge:
         chat_id, message_id = ids["chat_id"], ids["max_message_id"]
 
         def answer(status):
-            self._replies.append({"say": SAID[status], "sender": None, "reply_to": job["reply_to"],
+            text = SAID[status]
+            if status == "delete_not_done" and self._conn.status()["state"] in AWAY:
+                text = "❌ Не удалено: " + AWAY[self._conn.status()["state"]]
+            self._replies.append({"say": text, "sender": None, "reply_to": job["reply_to"],
                                   "thread_id": job["thread_id"]})
 
         def not_now(status=None):
@@ -1640,6 +1741,8 @@ class Bridge:
                     await self._delete(job)
                 elif "change" in job:
                     await self._change(job["change"])
+                elif "down" in job:
+                    await self._say_down(job["down"])
                 else:
                     await self._report(job.get("report") or await self._send_reply(job))
             except Exception as exc:  # the journal has the outcome; only the answer in the topic is lost
@@ -1668,7 +1771,7 @@ class Bridge:
             attachment = {"kind": file["kind"], "data": data, "name": name,
                           "duration": ogg_seconds(data) if file["kind"] == "voice" else None}
         await deliver(adapter, self._journal, key, chat_id=ids["chat_id"], text=job["text"],
-                      reply_to=job["reply_to"], canonical=adapter.canonical(job["text"]),
+                      reply_to=job["reply_to"], canonical=(job["text"], []), literal=True,
                       account_id=self._conn.status()["account_id"],
                       timeout=MEDIA_TIMEOUT if attachment else SEND_TIMEOUT, fields=fields,
                       label="bridge reply", attachment=attachment)
@@ -1690,6 +1793,9 @@ class Bridge:
             except Exception as exc:  # reactions off in the chat, or Telegram away: say it in words
                 logger.warning("bridge: reaction failed (%s)", _why(exc))
         text = ANSWERS.get(state) or NOT_SENT.get(record.get("reason"), NOT_SENT["max_refused"])
+        away = AWAY.get(self._conn.status()["state"])
+        if state == "failed_before_send" and record.get("reason") == "max_unavailable" and away:
+            text = "❌ Не отправлено: " + away
         thread = record.get("thread_id") if record.get("thread_id") is not None else self._settings.get("thread_id")
         try:
             answer_id = await asyncio.wait_for(
@@ -1701,9 +1807,10 @@ class Bridge:
             logger.warning("bridge: an outcome was not posted (%s)", _why(exc))
 
     async def close(self):
+        self._closed = True  # `asyncio.wait_for` of Python 3.11 may lose a cancellation: `_read_again` ends by this
         if self._summaries is not None:
             await self._summaries.close()
-        for task in (self._task, self._reply_task):
+        for task in (self._task, self._reply_task, self._again):
             if task is not None and not task.done():
                 task.cancel()
                 try:

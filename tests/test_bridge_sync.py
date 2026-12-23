@@ -200,9 +200,14 @@ class DispatchHookTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def taken(self, data_dir, op, args, timeout):
+        self.handed_over.append(op)
+        return {"ok": True, "status": "accepted"}
+
     def make_hook(self, get_config, sync=None):
+        self.handed_over = getattr(self, "handed_over", [])
         return on_loop(hooks_mod.make_hooks(lambda: self.data_dir, get_config, drafts=drafts_mod.Drafts(),
-                                            sync=sync, call=lambda *a: {"ok": True, "status": "accepted"},
+                                            sync=sync, call=self.taken,
                                             notify=lambda *a: None)["pre_gateway_dispatch"])
 
     @staticmethod
@@ -211,9 +216,14 @@ class DispatchHookTest(unittest.TestCase):
         return types.SimpleNamespace(source=source, reply_to_message_id=reply_to, text="ответ",
                                      message_id="7100", media_urls=[])
 
-    def test_a_bridge_switched_off_with_a_string_takes_nothing(self):
+    def test_a_bridge_switched_off_with_a_string_hands_nothing_over(self):
         self.assertEqual(self.make_hook(config())(event=self.event())["action"], "skip")  # on: taken
-        self.assertIsNone(self.make_hook(config(enabled="false"))(event=self.event()))
+        self.assertEqual(self.handed_over, ["bridge_reply"])
+        self.handed_over.clear()
+        off = self.make_hook(config(enabled="false"))
+        self.assertEqual(off(event=self.event())["action"], "skip", "the post quotes MAX: not for the model")
+        self.assertIsNone(off(event=self.event(reply_to="7999")), "a message the bridge did not post")
+        self.assertEqual(self.handed_over, [])
         self.assertIsNone(self.make_hook(config(thread_id=str(TG_THREAD + 1)))(event=self.event()))
 
     def test_any_message_kicks_a_hand_over_and_the_hook_still_answers_at_once(self):

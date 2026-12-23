@@ -369,11 +369,10 @@ class DeleteTest(EditCase):
 
     def test_a_deletion_of_what_the_bridge_never_posted_writes_nothing(self):
         self.incoming(msg(1, DM, PEER, "текст", t=T0 + 1))
-        before = self.bridge.links.last_time(DM)
         self.delete(77, 78)
         self.assertEqual(self.wire.changes, [])
         self.assertFalse(self.bridge.links.seen(DM, 77))
-        self.assertEqual(self.bridge.links.last_time(DM), before)
+        self.assertFalse(self.bridge.links.seen(DM, 78))
 
     def test_several_ids_in_one_event(self):
         self.incoming(msg(1, DM, PEER, "раз", t=T0 + 1), msg(2, DM, PEER, "два", t=T0 + 2))

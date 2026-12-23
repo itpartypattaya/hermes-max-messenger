@@ -4,7 +4,7 @@ Names and quotes come from other people: control, format (bidi, zero-width) and 
 separator characters are shown as visible codes (`sidecar/text.py`), so a name cannot add lines or
 reorder the text around it. The message text itself is shown exactly as it will be sent.
 """
-import time
+import datetime
 
 from ..sidecar.text import utf16_len, visible  # noqa: F401 - utf16_len is used by tools.py
 
@@ -54,7 +54,10 @@ def forward_preview(draft: dict) -> str:
     of another person is one line here, cut by the sidecar; names and texts are made visible."""
     chat, source = draft["chat"], draft["source"]
     sender = visible(source.get("sender_name") or "неизвестно")
-    when = time.strftime(", %d.%m %H:%M", time.localtime(source["time"] / 1000)) if source.get("time") else ""
+    when = ""
+    if source.get("time"):  # in the time zone of the machine, which may not be the person's: its offset is shown
+        at = datetime.datetime.fromtimestamp(source["time"] / 1000).astimezone()
+        when = f", {at:%d.%m %H:%M} (UTC{at.isoformat()[-6:]})"
     text = visible(" ".join(str(source.get("text") or "").split()))
     what = f"«{text}»" if text else "без текста"
     attachments = [_ATTACHMENTS.get(a, "вложение") for a in source.get("attachments") or []]

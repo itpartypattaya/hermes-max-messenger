@@ -93,6 +93,14 @@ class BridgeRedactionTest(unittest.TestCase):
         async def broken_users(ids):
             raise RuntimeError(f"users failed {TEXT} {token}")
         fake.users = broken_users
+        listed = []
+
+        async def broken_list(marker=None):
+            listed.append(marker)
+            if len(listed) == 1:
+                raise RuntimeError(f"chats failed {TEXT} {token}")
+            return []
+        fake.fetch_chats = broken_list
 
         async def go():
             async def no_sleep(seconds):
