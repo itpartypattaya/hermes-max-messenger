@@ -19,7 +19,8 @@ EXIT = {"signed_in": 0, "logged_out": 0, "removed_locally": 0, "no_session": 0,
         "session_exists": 1, "sidecar_running": 3}
 MESSAGES = {
     "signed_in": "Signed in. Start the sidecar: `hermes max-messenger start`.",
-    "session_exists": "A saved session already exists. Run `hermes max-messenger logout` first.",
+    "session_exists": "A saved session already exists. If MAX no longer takes it (`auth_required`), run "
+                      "`hermes max-messenger logout` first, then `hermes max-messenger login` again.",
     "sidecar_running": "The sidecar is running. Run `hermes max-messenger stop` first.",
     "logged_out": "MAX confirmed the end of the session; it is removed from this machine.",
     "removed_locally": "The session is removed from this machine, but MAX did not confirm its end. "

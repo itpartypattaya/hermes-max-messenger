@@ -5,8 +5,8 @@ description: How to read the user's MAX chats and send from their MAX account sa
 
 # MAX Messenger (unofficial)
 
-Tools: `max_me`, `max_chats`, `max_history`, `max_download`, `max_send_draft`, `max_send_confirm`,
-`max_status`.
+Tools: `max_me`, `max_chats`, `max_history`, `max_download`, `max_send_draft`, `max_forward_draft`,
+`max_story_draft`, `max_send_confirm`, `max_status`.
 They work only for the people and chats the plugin settings allow. Elsewhere they answer
 `status: "refused"` with a reason, or the call is blocked before it runs: do not look for another
 way, tell the user.
@@ -81,11 +81,14 @@ in MAX, one that says "🗑 Удалено в MAX" was deleted there; the bridge
 
 ## States you cannot fix
 Say which command the user should run in a terminal on the Hermes machine:
-- `not_set_up`, `setup_stale` → `hermes max-messenger setup`;
+- `not_set_up` → `hermes max-messenger setup`; `setup_stale` → `stop`, then `setup`, then `start`;
 - `sidecar_down` → `hermes max-messenger start` (or their systemd unit);
 - `sidecar_timeout`, `sidecar_lost` → `hermes max-messenger status`;
-- `auth_required` → `hermes max-messenger stop`, then `login`, then `start` (login shows a QR code
-  for the MAX app; only the user can do it);
-- `disconnected` → `hermes max-messenger reconnect`;
+- `auth_required` → `hermes max-messenger stop`, then `logout` (it removes the old session; `login`
+  refuses while there is one), then `login`, then `start` (login shows a QR code for the MAX app; only
+  the user can do it);
+- `disconnected` → MAX does not answer; the sidecar tries every 10 minutes by itself,
+  `hermes max-messenger reconnect` tries now;
 - `sidecar_incompatible` → the plugin was updated: `hermes max-messenger stop`, then `start`.
-Never run these commands yourself, and never read the files in the plugin data directory.
+Never run these commands yourself, and never read the files in the plugin data directory, except a file
+whose `path` `max_download` just returned.

@@ -70,6 +70,14 @@ class IpcTest(unittest.TestCase):
         self.addCleanup(server.stop)
         return server
 
+    def test_a_sidecar_that_does_not_know_an_operation_is_one_of_another_version(self):
+        # the plugin was updated, the sidecar runs on: the person hears "restart it", not a code
+        self.serve()
+        resp = client.call(self.data_dir, "operation_of_a_newer_plugin", {}, timeout=5)
+        self.assertIs(resp["ok"], False)
+        self.assertEqual(resp["status"], "sidecar_incompatible")
+        self.assertIn("hermes max-messenger stop", resp["hint"])
+
     def test_a_call_reaches_the_sidecar_and_comes_back(self):
         self.serve()
         resp = client.call(self.data_dir, "echo", {"value": "Привет 😀"}, timeout=5)

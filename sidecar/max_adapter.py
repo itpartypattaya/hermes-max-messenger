@@ -19,6 +19,7 @@ Contract with the core (`session.Connection`), see also `contract.py`:
 - Edits, deletions, read marks and range deletions (opcode 140) also go to the observer (0.9.1).
 """
 import asyncio
+import contextvars
 import importlib
 import logging
 import pkgutil
@@ -91,6 +92,18 @@ def relax_sticker_time() -> int:
 
 
 relax_sticker_time()
+
+_literal = contextvars.ContextVar("max_messenger_literal", default=False)
+_format_markdown = Formatter.format_markdown
+
+
+def _format_unless_literal(text):
+    return (text, []) if _literal.get() else _format_markdown(text)
+
+
+# PyMax 2.5.0 takes every text as markdown (`MessageService._prepare_message`), with no way to turn that off or
+# to escape a sign: "5*6*7" reaches MAX as "567". `send_message(literal=True)` turns it off for its own task.
+Formatter.format_markdown = staticmethod(_format_unless_literal)
 
 
 class _RestoreOnly:
@@ -220,8 +233,9 @@ class MaxAdapter:
         found = await self._client.get_file_by_id(chat_id, message_id, file_id)
         return None if found is None else {"url": found.url, "unsafe": found.unsafe}
 
-    async def send_message(self, chat_id, text, reply_to=None, attachment=None) -> dict:
-        """Hands the original text to PyMax, which formats markdown itself. An error answer of the
+    async def send_message(self, chat_id, text, reply_to=None, attachment=None, literal=False) -> dict:
+        """Hands the original text to PyMax, which formats markdown itself, or with `literal` leaves it as it
+        is (each call runs in a task of its own, so the setting ends with it). An error answer of the
         server (`ApiError`) means MAX did not take the message: `NotSent`. Anything else (timeout,
         lost connection, an answer PyMax cannot read) leaves the outcome unknown and propagates.
 
@@ -229,6 +243,7 @@ class MaxAdapter:
         `send_message`, before the message goes (`MessageService._upload_attachments`), and wraps any
         failure of the upload in `UploadError`: then the message was not sent (`NotUploaded`). A voice
         needs its length, or PyMax asks TinyTag, which the venv does not have."""
+        _literal.set(literal)
         if attachment is None:
             try:
                 message = await self._client.send_message(chat_id, text, reply_to)

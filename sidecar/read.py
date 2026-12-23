@@ -11,10 +11,10 @@ import json
 
 LIMIT_BYTES = 48 * 1024
 HINTS = {
-    "auth_required": "The MAX session needs a person to sign in again in a terminal "
-                     "(`hermes max-messenger login`). Tell the user; do not retry.",
-    "disconnected": "The sidecar gave up reconnecting to MAX. The user can run "
-                    "`hermes max-messenger reconnect`.",
+    "auth_required": "The MAX session needs a person to sign in again in a terminal: `hermes max-messenger stop`, "
+                     "`logout`, `login`, `start`, in this order. Tell the user; do not retry.",
+    "disconnected": "MAX has not answered for a while; the sidecar tries again every 10 minutes. The user can run "
+                    "`hermes max-messenger reconnect` to try now.",
     "reconnecting": "The sidecar is reconnecting to MAX. Try again in a minute.",
     "starting": "The sidecar is connecting to MAX. Try again in a few seconds.",
     "max_timeout": "MAX did not answer in time. Try again later.",

@@ -130,8 +130,7 @@ class VoiceTest(VoiceCase):
                          {"max_chat_id": DM, "max_message_id": 1})
 
     def test_a_voice_message_telegram_does_not_take_lands_as_text_and_the_bridge_goes_on(self):
-        for error in (contract.TelegramError(400), contract.TelegramError(413), asyncio.TimeoutError(),
-                      contract.TelegramError(None)):
+        for error in (contract.TelegramError(400), contract.TelegramError(413), contract.TelegramError(None)):
             with self.subTest(error=error):
                 self.wire.posts.clear()
                 self.wire.voice_errors = [error]
@@ -145,6 +144,17 @@ class VoiceTest(VoiceCase):
                 self.assertIn("голосовое", texts[0])
                 self.assertIn("дальше", texts[1])
                 self.assertEqual(self.bridge.state()["telegram"], "ok")
+
+    def test_a_voice_message_telegram_may_have_taken_is_not_posted_a_second_time(self):
+        # no answer in time: the voice message may be in the topic already, a text beside it would double it
+        self.configure()
+        for i, error in enumerate((contract.TelegramError(None, timed_out=True), asyncio.TimeoutError())):
+            self.wire.posts.clear()
+            self.wire.voice_errors = [error]
+            self.incoming(with_attaches(msg(10 + i, DM, PEER, "", t=T0 + 10 + i), voice()))
+            self.assertEqual(self.wire.posts, [])
+            self.assertTrue(self.bridge.links.seen(DM, 10 + i), "handled: a catch-up does not bring it back")
+            self.assertEqual(self.bridge.state()["queued"], 0)
 
     def test_telegram_429_on_a_voice_message_is_a_pause_then_the_voice_message(self):
         self.configure()

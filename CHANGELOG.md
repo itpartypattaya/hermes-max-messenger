@@ -37,6 +37,43 @@ Also:
 - `hermes max-messenger stop` says "stopped" only when the sidecar let go of its lock, so `login`, `logout` or
   `start` right after it no longer answer `sidecar_running`.
 
+Bridge, messages that did not come or came twice (independent reviews of 0.10.1):
+- A message that came while MAX was away was lost for good when a newer one of the same chat got ahead of it: MAX
+  did not give the history or the list of chats once, a live message arrived during the catch-up, or a live
+  message could not be prepared. How far a chat is read is now kept apart (`read_to` in `bridge.db`) and moves only
+  once its history was read with nothing left to post; what MAX did not give is asked for again after 30 s, then
+  less and less often. Such messages may come after newer ones. A `bridge.db` of 0.10.1 starts from the newest
+  handled message of each chat, so nothing old comes.
+- 90 days after they were posted, old messages of a quiet chat came again as new. Nothing older is posted now.
+- MAX away for more than about three minutes left the bridge standing without a word until somebody ran
+  `reconnect`. Now, after the quick attempts, the sidecar tries every 10 minutes for as long as it takes
+  (`auth_required` still stops it), and the bridge says once in Telegram that MAX is away or wants a new sign-in,
+  with the commands. Answers in a topic no longer promise "later" when waiting does not help.
+- A voice message Telegram took without answering in time was posted again as text.
+- A bridge turned on for the first time before MAX was connected opened no topics until later settings.
+
+Bridge, what goes to MAX:
+- A file Hermes itself could not download went to MAX with the note of Hermes for the model ("The user attempted to
+  send…") as its caption. Now only the person's own words go.
+- A message with a link behind a word was refused as "several messages". It goes, with the address after the word.
+- Signs of markup were lost on the way ("5*6*7" came as "567") under a 👍: PyMax 2.5.0 takes every text as
+  markdown. What a person writes in the bridge now goes character for character.
+- Group layout: with the bridge switched off, a reply to one of its posts went to the model with the quoted MAX
+  text. When the sidecar did not answer in time the bot said "not sent", now "unknown", as in a direct chat.
+
+Commands and tools:
+- After MAX ended the session, `stop → login → start` did not work: `login` does not replace a saved session. All
+  hints now say `stop → logout → login → start`.
+- An update of the plugin that changes the lock file is noticed: `setup` keeps the sum of the lock file, and
+  `setup_stale` asks to run it again. A venv made before keeps working, with a hint in `status`. A sidecar left in
+  the old version is `sidecar_incompatible`, not `unknown_op`. README has a section on updating.
+- `setup` does not touch the venv while a stopping sidecar still holds its lock.
+- A second `start` exits like the first: 0 only when MAX is connected.
+- The tool waits for a forward longer than its two steps in the sidecar may take (21 s, was 10 of 16).
+- The time in the preview of a forward has its UTC offset.
+- Docs: two tools missing in the skill's list, the one file of the data directory the agent may read, edits in
+  Telegram that do not reach MAX, how long story pictures stay.
+
 ## 0.10.1 (2026-12-04) — speech-to-text at its new address in Hermes 0.23.6
 - Hermes 0.23.6 moved speech-to-text from `tools.transcription_tools` to
   `speech.transcription.transcriber` (same `transcribe_audio`). The voice summary now imports the new

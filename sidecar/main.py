@@ -73,7 +73,8 @@ def make_dispatcher(data_dir: Path):
                               expected_account_id=_expected_account(data_dir),
                               on_message=lambda message: incoming.on_message(message),
                               on_change=lambda event: incoming.on_change(event),
-                              on_ready=lambda: incoming.on_ready())
+                              on_ready=lambda: incoming.on_ready(),
+                              on_down=lambda: incoming.on_down())
     incoming = bridge.Bridge(conn, links.Links(data_dir / "bridge.db"), telegram_factory=telegram_factory,
                              journal=sends, notices=[sends.last(key) for key in recovered],
                              voice_dir=data_dir / "voice-tmp", voice_out=voice_out.convert)

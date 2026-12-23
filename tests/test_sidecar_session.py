@@ -4,8 +4,9 @@ What a user relies on:
 - the sidecar only ever restores the session made by `hermes max-messenger login` in a terminal;
   with no session, a revoked one or another account it stops at `auth_required` and does not
   knock on MAX again and again (each attempt is a chance for MAX to flag the number);
-- a dropped connection comes back on its own with growing pauses, up to a ceiling, then stays
-  `disconnected` until a person asks to reconnect;
+- a dropped connection comes back on its own with growing pauses, up to a ceiling; after that it is
+  `disconnected`, said once, and tried every ten minutes for as long as the network is away; a person
+  who asks to reconnect does not wait for the next attempt;
 - every new connection is a new generation, and a late "connection lost" from an old one does not
   tear down the current one.
 
@@ -76,12 +77,15 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.session_file = Path(self.tmp.name) / "session.db"
         self.session_file.write_bytes(b"saved session")
         self.delays = []
+        self.hold = None  # an Event: a slow pause lasts until it is set
 
     def tearDown(self):
         self.tmp.cleanup()
 
     async def _sleep(self, seconds):
         self.delays.append(seconds)
+        if seconds >= 600 and self.hold is not None:
+            await self.hold.wait()
 
     def conn(self, server, **kwargs):
         options = {"base_delay": 1.0, "max_delay": 4.0, "max_attempts": 5, **kwargs}
@@ -162,18 +166,70 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
         self.assertEqual(ready, [1, 2])
 
-    async def test_after_the_ceiling_it_stays_disconnected_until_asked(self):
-        server = FakeMax("ok", *["network"] * 5)
+    async def until(self, true):
+        for _ in range(200):
+            if true():
+                return
+            await asyncio.sleep(0)
+        self.fail("it did not happen")
+
+    async def test_a_network_away_for_hours_is_tried_every_ten_minutes_until_it_is_back(self):
+        server = FakeMax("ok", *["network"] * (5 + 30))
         c = self.conn(server)
         await c.start()
         await server.adapters[0].drop()
-        self.assertEqual(c.status()["state"], "disconnected")
-        self.assertEqual(self.delays, [1.0, 2.0, 4.0, 4.0, 4.0], "pauses grow and stop at the ceiling")
-        self.assertEqual(server.connects, 1 + 5)
-
-        await c.reconnect()  # `hermes max-messenger reconnect`
         self.assertEqual(c.status()["state"], "ready")
         self.assertEqual(c.status()["generation"], 2)
+        self.assertEqual(self.delays[:5], [1.0, 2.0, 4.0, 4.0, 4.0], "pauses grow and stop at the ceiling")
+        self.assertEqual(self.delays[5:], [600.0] * 31, "then rare attempts, however many it takes")
+
+    async def test_a_person_who_asks_to_reconnect_does_not_wait_for_the_next_attempt(self):
+        self.hold = asyncio.Event()
+        server = FakeMax("ok", *["network"] * 5, "network", "ok")
+        c = self.conn(server)
+        await c.start()
+        lost = asyncio.ensure_future(server.adapters[0].drop())
+        await self.until(lambda: c.status()["state"] == "disconnected")
+        self.assertEqual(server.connects, 1 + 5)
+        await c.reconnect()  # `hermes max-messenger reconnect`
+        self.assertEqual(c.status()["state"], "reconnecting", "what the command prints")
+        await asyncio.wait_for(lost, 5)
+        self.assertEqual(c.status()["state"], "ready")
+        self.assertEqual(self.delays[-1], 1.0, "quick attempts again: the first at once, the second after a second")
+
+    async def test_a_session_revoked_during_the_rare_attempts_stops_them(self):
+        server = FakeMax("ok", *["network"] * 7, "auth", "ok")
+        c = self.conn(server)
+        await c.start()
+        await server.adapters[0].drop()
+        self.assertEqual(c.status()["state"], "auth_required")
+        self.assertEqual(server.connects, 1 + 8)
+
+    async def test_max_gone_for_long_is_told_to_the_bridge(self):
+        self.hold = asyncio.Event()
+        server = FakeMax("ok", *["network"] * 5)
+        states = []
+
+        async def on_down():
+            states.append(c.status()["state"])
+        c = self.conn(server, on_down=on_down)
+        await c.start()
+        lost = asyncio.ensure_future(server.adapters[0].drop())
+        await self.until(lambda: states)
+        self.assertEqual(states, ["disconnected"], "not a word during the quick attempts")
+        self.hold.set()
+        await lost
+
+    async def test_a_missing_sign_in_is_told_to_the_bridge(self):
+        self.session_file.unlink()
+        states = []
+
+        async def on_down():
+            states.append(c.status()["state"])
+        c = self.conn(FakeMax(), on_down=on_down)
+        await c.start()
+        await self.until(lambda: states)
+        self.assertEqual(states, ["auth_required"])
 
     async def test_a_session_revoked_while_reconnecting_stops_the_loop(self):
         server = FakeMax("ok", "network", "auth", "ok")

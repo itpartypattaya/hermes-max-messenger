@@ -11,11 +11,12 @@ The QR sign-in and the server logout are PyMax calls; here they are replaced by 
 """
 import asyncio
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from _helpers import POSIX, sidecar_module
+from _helpers import POSIX, plugin_module, sidecar_module
 
 
 @unittest.skipUnless(POSIX, "flock and file modes are POSIX")
@@ -102,6 +103,70 @@ class AccountTest(unittest.TestCase):
     def test_logout_without_a_session_is_harmless(self):
         self.assertEqual(self.logout(), "no_session")
         self.assertEqual(self.logout_calls, [])
+
+
+class RevokedSessionTest(unittest.IsolatedAsyncioTestCase):
+    """MAX ended the session: what the plugin tells the person to run brings the account back."""
+
+    async def test_the_commands_of_the_hint_lead_back_to_a_connected_account(self):
+        account, lifecycle, session = (sidecar_module(n) for n in ("account", "lifecycle", "session"))
+        contract = sidecar_module("contract")
+
+        class Max:
+            def __init__(self, session_file):
+                self.session_file = session_file
+
+            async def connect(self):
+                if self.session_file.read_bytes() == b"revoked":
+                    raise contract.AuthRequired()
+
+            def me(self):
+                return {"id": 4242}
+
+            async def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            session_file = data / "session" / "session.db"
+            session_file.parent.mkdir()
+            session_file.write_bytes(b"revoked")
+
+            async def connect():
+                conn = session.Connection(lambda **callbacks: Max(session_file), session_file=session_file,
+                                          expected_account_id=4242)
+                await conn.start()
+                return conn.status()["state"]
+
+            async def qr(session_dir):
+                session_file.write_bytes(b"new")
+                return 4242
+
+            async def server_logout(session_dir):  # MAX does not know this session any more
+                raise contract.AuthRequired()
+
+            state = await connect()
+            self.assertEqual(state, "auth_required")
+            commands = re.findall(r"`hermes max-messenger (\w+)`", plugin_module("cli").NEXT[state])
+            running = lifecycle.hold_lock(data)
+            running.__enter__()
+            done = []
+            for command in commands:
+                if command == "stop":
+                    running.__exit__(None, None, None)
+                elif command == "logout":
+                    done.append(await account.logout(data, server_logout=server_logout))
+                elif command == "login":
+                    done.append(await account.login(data, qr_login=qr))
+                elif command == "start":
+                    done.append(await connect())
+            self.assertEqual(done, ["removed_locally", "signed_in", "ready"], commands)
+
+    def test_every_hint_about_a_needed_sign_in_names_the_same_commands(self):
+        for name in ("read", "send"):
+            hint = sidecar_module(name).HINTS["auth_required"]
+            places = [hint.index(command) for command in ("stop`", "`logout`", "`login`", "`start`")]
+            self.assertEqual(places, sorted(places), name)
 
 
 if __name__ == "__main__":

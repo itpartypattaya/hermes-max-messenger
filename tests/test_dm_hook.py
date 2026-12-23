@@ -455,6 +455,65 @@ class TextTest(DmCase):
         self.assertEqual(self.calls.made[0][1]["text"], "Вот")
 
 
+    def test_a_note_of_hermes_about_a_file_it_could_not_take_never_goes_to_max(self):
+        # shapes of the Telegram adapter of Hermes 0.23.4 and 1.0.8 when it keeps no copy of the file
+        document = types.SimpleNamespace(file_id="d", file_size=900)
+        failed = ("[The user attempted to send a attachment 'CV.pdf' but it could not be downloaded (TimedOut); they "
+                  "have been asked to retry.]")
+        too_big = "Document 'CV.pdf' is too large or its size could not be verified. Maximum: 20 MB."
+        for note in (failed, too_big):
+            for before, caption, sent in (("", "", ""), ("", "Моё резюме", "Моё резюме"), ("", "CV", "CV"),
+                                          ("Смотрите", "", "Смотрите"),
+                                          ("Смотрите", "Моё резюме", "Смотрите\n\nМоё резюме"),
+                                          ("", "Два\n\nабзаца", "Два\n\nабзаца")):
+                with self.subTest(note=note[:20], before=before, caption=caption):
+                    self.calls.made.clear()
+                    text = "\n\n".join(p for p in (before, caption, note) if p)
+                    self.hook()(event=event(text, caption=caption or None, document=document, message_type="document"))
+                    self.assertEqual([(a["text"], a["file"]["file_id"]) for _, a in self.said()], [(sent, "d")])
+
+
+def text_link(text, words, url="https://example.org/x"):
+    """The entity Telegram gives for `words` of `text` with a link behind them: offsets in UTF-16 units."""
+    units = lambda s: len(s.encode("utf-16-le")) // 2  # noqa: E731
+    return types.SimpleNamespace(type="text_link", offset=units(text[:text.index(words)]), length=units(words), url=url)
+
+
+class HiddenLinkTest(DmCase):
+    """A word with a link behind it: the adapter writes the address after it into the text of the event."""
+
+    OWN, SEEN = "😀 Подробности на сайте, жду", "😀 Подробности на сайте (https://example.org/x), жду"
+
+    def linked(self, **over):
+        e = event(self.SEEN, own=self.OWN, **over)
+        e.raw_message.entities = [text_link(self.OWN, "сайте")]
+        return e
+
+    def test_it_goes_to_max_with_the_address_and_keeps_its_quote(self):
+        self.hook()(event=self.linked())
+        self.hook()(event=self.linked(typed=self.SEEN, quote=quoted(POST_A, TOPIC_A)))
+        self.assertEqual([(a["text"], a["reply_to"]) for _, a in self.said()], [(self.SEEN, None), (self.SEEN, POST_A)])
+        self.assertEqual(self.notices, [])
+
+    def test_a_forward_with_it_goes_too(self):
+        user = types.SimpleNamespace(first_name="Анна", last_name=None, is_bot=False)
+        self.hook()(event=self.linked(typed=self.SEEN, forward=types.SimpleNamespace(type="user", sender_user=user)))
+        self.assertEqual([a["text"] for _, a in self.said()], ["Переслано от Анна\n" + self.SEEN])
+
+    def test_a_caption_with_it_goes_with_the_address(self):
+        e = event(self.SEEN, caption=self.OWN, photo=photo(), media_urls=["/c/1"], message_type="photo")
+        e.raw_message.caption_entities = [text_link(self.OWN, "сайте")]
+        self.hook()(event=e)
+        self.assertEqual([a["text"] for _, a in self.said()], [self.SEEN])
+
+    def test_texts_glued_to_it_are_still_told_apart(self):
+        e = event(self.SEEN + "\nещё", own=self.OWN)
+        e.raw_message.entities = [text_link(self.OWN, "сайте")]
+        self.hook()(event=e)
+        self.assertEqual(self.calls.made, [])
+        self.assertIn("по одному", self.notices[0][2])
+
+
 class QuoteTest(DmCase):
     def test_a_reply_to_a_post_of_this_chat_goes_as_a_reply_in_max(self):
         self.hook()(event=event("Да", quote=quoted(POST_A, TOPIC_A)))
@@ -528,8 +587,12 @@ class SidecarAnswerTest(DmCase):
             self.assertIn("неизвест", self.notices[0][2])
 
     def test_a_sidecar_that_is_down_says_not_sent(self):
+        self.run_with("sidecar_incompatible")  # an old one, left running over an update of the plugin
+        self.assertIn("hermes max-messenger stop\nhermes max-messenger start", self.notices[0][2])
         self.run_with("sidecar_down")
         self.assertIn("Не отправлено", self.notices[0][2])
+        self.assertIn("hermes max-messenger start", self.notices[0][2])
+        self.assertNotIn("позже", self.notices[0][2])
         self.assertEqual(self.notices[0][0], TOPIC_A)
 
 

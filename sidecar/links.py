@@ -19,11 +19,15 @@
   with the bot. `intro_message_id` is the first post of the topic (what goes from it to MAX).
   The hook of the gateway and the guard plugin of an install read this table: its columns are a
   contract (README).
-Rows of `seen`, `posts` and `commands` older than 90 days are dropped on open, `topics` never. Ids and
-times only: no text, no names, no numbers.
+- `read_to`: per MAX chat, the time up to which every message is handled: its history was read and nothing in it
+  was left to post. Only such a reading moves it (a live message may come before an older one that was missed),
+  and dropping old rows of `seen` does not.
+Rows of `seen`, `posts` and `commands` older than 90 days are dropped on open, `topics` and `read_to` never. Ids
+and times only: no text, no names, no numbers.
 
 A `bridge.db` of 0.3.0 has `seen` without `max_sender_id`: the column is added on open, old rows
-keep NULL there (their sender is asked from MAX when it is needed).
+keep NULL there (their sender is asked from MAX when it is needed). One without `read_to` (up to 0.10.1) gets it
+from the newest handled message of each chat, which is what those versions went by.
 
 `seen.post_kind` (0.10.0): how the post went out — `text` (sendMessage), `media` (a photo or a file with a
 caption) or `voice` — so an edit from MAX uses the method Telegram takes. Rows of 0.9 keep NULL. A post
@@ -168,6 +172,10 @@ class Links:
                    "WHERE current = 1")
         if "card_message_id" not in {row[1] for row in db.execute("PRAGMA table_info(topics)")}:  # a db of 0.5.0
             db.execute("ALTER TABLE topics ADD COLUMN card_message_id INTEGER")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'read_to'").fetchone():
+            db.execute("CREATE TABLE read_to AS SELECT max_chat_id, max(time_ms) AS time_ms FROM seen "
+                       "GROUP BY max_chat_id")  # one statement: never a table without its rows
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS read_to_chat ON read_to (max_chat_id)")
         old = self._clock() - KEEP_SECONDS
         for table in ("seen", "posts", "commands"):
             db.execute(f"DELETE FROM {table} WHERE created < ?", (old,))  # noqa: S608 - fixed names
@@ -178,10 +186,14 @@ class Links:
                                (max_chat_id, max_message_id)).fetchone()
         return row is not None
 
-    def last_time(self, max_chat_id: int):
-        """MAX time of the newest handled message of the chat, or None."""
-        return self._db.execute("SELECT max(time_ms) FROM seen WHERE max_chat_id = ?",
-                                (max_chat_id,)).fetchone()[0]
+    def read_to(self, max_chat_id: int) -> int:
+        """MAX time up to which every message of the chat is handled; 0 when its history was never read."""
+        row = self._db.execute("SELECT time_ms FROM read_to WHERE max_chat_id = ?", (max_chat_id,)).fetchone()
+        return row[0] if row else 0
+
+    def set_read_to(self, max_chat_id: int, time_ms: int):
+        self._db.execute("INSERT OR REPLACE INTO read_to (max_chat_id, time_ms) VALUES (?, ?)",
+                         (max_chat_id, max(time_ms, self.read_to(max_chat_id))))
 
     def mark(self, max_chat_id: int, max_message_id: int, time_ms: int, *, tg_chat_id=None, tg_message_id=None,
              sender_id=None, post_kind=None):
@@ -305,6 +317,13 @@ class Links:
         """The MAX chats with a current topic in this Telegram chat, oldest topic first."""
         return [r[0] for r in self._db.execute("SELECT max_chat_id FROM topics WHERE tg_chat_id = ? AND current = 1 "
                                                "ORDER BY created", (tg_chat_id,))]
+
+    def latest_topic(self, tg_chat_id: int):
+        """The current topic with the newest post of a MAX message, or None."""
+        row = self._db.execute("SELECT t.thread_id FROM topics t LEFT JOIN seen s ON s.max_chat_id = t.max_chat_id "
+                               "AND s.tg_chat_id = t.tg_chat_id WHERE t.tg_chat_id = ? AND t.current = 1 "
+                               "ORDER BY s.created DESC, t.created DESC LIMIT 1", (tg_chat_id,)).fetchone()
+        return row[0] if row else None
 
     def set_intro(self, tg_chat_id: int, thread_id: int, message_id: int):
         self._db.execute("UPDATE topics SET intro_message_id = ? WHERE tg_chat_id = ? AND thread_id = ?",

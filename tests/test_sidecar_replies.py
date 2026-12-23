@@ -274,7 +274,7 @@ class MainWiringTest(unittest.TestCase):
                     before = await dispatcher.handle(protocol.request("bridge_reply", reply, timeout=5))
                     await dispatcher.handle(protocol.request("bridge_configure", settings(), timeout=5))
                     for _ in range(200):
-                        if wire.posts:
+                        if len(wire.posts) == 2:
                             break
                         await asyncio.sleep(0.005)
                     return before
@@ -285,7 +285,9 @@ class MainWiringTest(unittest.TestCase):
                                             lambda token: FakeTelegram(token, wire, clock)):
                 before = asyncio.run(go())
         self.assertEqual(before["status"], "bridge_not_ready")
-        self.assertEqual([(p["reply_to"], p["text"][:1]) for p in wire.posts], [(REPLY, "❌")])
+        # the account is not signed in here, so the topic also hears, once, that the bridge needs a sign-in
+        self.assertEqual([(p["reply_to"], p["text"][:1]) for p in wire.posts], [(REPLY, "❌"), (None, "⚠")])
+        self.assertIn("hermes max-messenger login", wire.posts[1]["text"])
 
 
 class ReactionWireFormatTest(unittest.TestCase):

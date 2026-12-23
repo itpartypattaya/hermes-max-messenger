@@ -102,13 +102,13 @@ class FakeMax:
         found = self.store.get((chat_id, message_id))
         return {**found, "chat_id": chat_id} if found else None  # PyMax fills chat_id here
 
-    async def send_message(self, chat_id, text, reply_to=None):
+    async def send_message(self, chat_id, text, reply_to=None, literal=False):
         self.calls.append("send_message")
         self.sent.append((chat_id, text, reply_to))
         await self._wait(self.send_delay)
         if self.send_error is not None:
             raise self.send_error
-        clean, elements = fake_format(text)
+        clean, elements = (text, []) if literal else fake_format(text)
         self._next_id += 1
         quoted = self.store.get((chat_id, reply_to)) if reply_to else None
         link = {"type": "REPLY", "chat_id": chat_id, "message": quoted} if quoted else None

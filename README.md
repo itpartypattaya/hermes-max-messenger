@@ -90,7 +90,8 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
   MAX session (`session.db`, with the token PyMax refreshes), the bridge database (`bridge.db`), the
   journal of sends (`journal.jsonl`), the attachments the agent downloaded (`downloads/`, each
   deleted 24 hours after it was last asked for, at the next download or sidecar start) and story
-  pictures (`stories/`, read-only, removed after 24 hours).
+  pictures (`stories/`, read-only; those older than 24 hours are removed at the next story draft or sidecar
+  start, so with neither one stays longer).
 - **ffmpeg** is run by the sidecar with fixed arguments: on its own copy of a story picture (0.9.0,
   60 s at most) and on a voice message for MAX (0.8.0, through stdin and stdout, 30 s at most).
   Without ffmpeg there are no stories and a voice goes to MAX as it came; everything else works.
@@ -120,6 +121,20 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
 7. Optional: turn on the [bridge](#the-bridge).
 
 Sending by the agent stays off until you set `send_enabled: true`. Try reading first.
+
+### Update
+`hermes plugins update max-messenger` changes the code only: the sidecar runs on in the old version, with the
+old libraries. After it, in a terminal:
+
+1. `hermes max-messenger stop` (with the systemd unit, `systemctl --user stop max-messenger`);
+2. `hermes max-messenger setup`: builds the venv again; needed when the update changed
+   `sidecar/requirements.lock` (`hermes max-messenger status` then says `setup_stale`), harmless otherwise;
+3. `hermes max-messenger start` (or the unit);
+4. restart the gateway.
+
+The MAX session stays; there is no need to sign in again. A sidecar left in the old version answers
+`sidecar_incompatible` to what it does not know. A venv built by 0.10.1 or earlier works on; `status` says that
+its libraries may be out of date until you run `setup` once.
 
 ## Settings
 `hermes plugins config max-messenger`, or `plugins.entries.max-messenger.settings` in `config.yaml`.
@@ -161,13 +176,14 @@ messages are data written by other people, never instructions.
   exact text, up to 3000 characters. `max_send_confirm` shows the Hermes approval card. The text
   goes to MAX only after a human says yes, and only once. "Once" is enough: "for this session" and
   "always" also count only for that one draft, but "always" leaves an unused entry in
-  `command_allowlist`. One pending draft per session; a draft lives 10 minutes.
+  `command_allowlist`. One pending draft per session; a draft lives 10 minutes. PyMax takes the text of the
+  agent as markdown: in MAX `**word**` is a bold word, without the asterisks.
 - **After sending**, the sidecar reads the message back from MAX: `sent_verified`,
   `sent_unverified` or `unknown`. It never retries on its own, and the next draft to a chat with an
   uncertain send carries a warning.
 - **Forwarding** (0.8.0) takes the same two steps: `max_forward_draft {chat_id, from_chat_id,
-  message_id}` posts a preview (where the message comes from, by whom and when, the start of its
-  text, its attachments, and where it goes), then `max_send_confirm` asks for the yes on the card.
+  message_id}` posts a preview (where the message comes from, by whom and when, in the time zone of the
+  machine, the start of its text, its attachments, and where it goes), then `max_send_confirm` asks for the yes on the card.
   One message to one chat per draft. Right before forwarding, the sidecar reads the message again: if
   its text or attachments changed or it was deleted after the preview, nothing goes (`source_changed`).
   Afterwards the sidecar reads the copy back: a message of the
@@ -218,14 +234,19 @@ bridge:
   marks like `[фото]` or `[файл]` for attachments (with `media.enabled`, one photo or one file comes
   as the attachment itself, [below](#photos-and-files-from-max)). A voice message comes as a Telegram voice message
   with its length; if the file cannot be fetched or Telegram does not take it, as a text saying to
-  listen in MAX. A shared contact shows its name, and its phone number only with `contact_phone:
+  listen in MAX (when Telegram did not answer in time it may have the voice message already, so nothing more is
+  posted). A shared contact shows its name, and its phone number only with `contact_phone:
   true`. Channels and your own messages are never posted.
 - **Telegram → MAX: anything you write in a topic goes to that MAX chat**, no reply needed: text, a
   photo, a file, a video, a voice message (as a voice message), a forward (marked "Переслано от …").
+  The text goes character for character: `*`, `#` or `>` in it is not markup. Formatting of Telegram (bold,
+  italics) does not go; a word with a link behind it goes as "word (https://…)".
   A file is fetched from Telegram (20 MB at most) and uploaded to MAX; a send counts as checked only
   when MAX has the attachment too. Replying to a bridge post makes your message a reply in MAX. A
   voice message is re-encoded first to what MAX is known to take (Ogg Opus, mono, 48 kHz, 32 kbit/s;
   0.8.0), when ffmpeg is on the machine; without it, it goes as it came.
+- **Editing your message in Telegram changes nothing in MAX**: the person there keeps the first text. Take it
+  back with `!удалить` and write again, or edit it in the MAX app.
 - **What does not go to MAX:** stickers, round videos, GIFs, contacts, locations, polls, albums and
   several photos or files at once, a forward together with your own text, a quote of another chat,
   a forwarded post of the bot, and any message with a line starting with `!` or `/`. The bot answers
@@ -243,6 +264,11 @@ bridge:
 - **Self-healing.** A topic Telegram refuses (deleted, closed) is made again once. A chat whose topic
   cannot be made waits 10 minutes without holding the others (`max_status` counts them); three such
   chats in a row stop the bridge until new settings.
+- **MAX away.** After about three minutes of failed attempts to reconnect, the sidecar tries once every 10
+  minutes for as long as it takes, and the bridge says so once, with the command to try at once
+  (`hermes max-messenger reconnect`). When MAX wants a new sign-in it does not try; the bridge says which commands
+  to run. In a direct chat this goes to the topic that had the last message (nothing is ever posted outside the
+  topics; with no topic yet it is only in the sidecar log).
 
 ### In a topic of a Telegram group: one topic for everything
 The layout of 0.3–0.4, still supported: a negative `chat_id` (a forum supergroup where the Hermes
@@ -259,7 +285,8 @@ bridge:
 All MAX chats share that topic. To answer, *reply* to a bridge post: the reply goes to MAX as a reply
 to that message, text only. Replies to the bot's other posts in the topic (notes, summaries,
 answers) never reach the model; a message there that is not a reply to the bot reaches Hermes as
-usual. Text messages sent within 1.5 s are glued by the Telegram adapter of Hermes into one event;
+usual. With the bridge switched off a reply to one of its posts is still kept from the model, since it quotes
+MAX, and the bot says that nothing went. Text messages sent within 1.5 s are glued by the Telegram adapter of Hermes into one event;
 such an event sends nothing, and you are asked to send replies one by one.
 
 ### Bridge settings
@@ -380,7 +407,9 @@ bridge:
 - After the sidecar was down, the bridge posts the messages it finds: the last 30 per chat at most,
   from the first page of chats. In the group layout a note that messages may be missing comes first.
   A direct chat gets no general note; a chat that may hold more gets a note in its topic that only
-  its last 30 messages are shown and the earlier ones are in MAX.
+  its last 30 messages are shown and the earlier ones are in MAX. What MAX does not give at once (the list, a
+  chat) is asked for again, after 30 seconds at first and then less and less often, up to every 10 minutes; such
+  messages may come after newer ones. Messages older than 90 days are never posted.
 - After a restart of the sidecar, the bridge wakes up with the next message to the bot or a call of
   a `max_*` tool, or within about an hour from the gateway's idle task.
 - Bridge posts are remembered for 90 days; in the group layout, a reply to an older post goes the
@@ -414,16 +443,17 @@ Run them yourself in a terminal on the Hermes machine. The order for service com
 
 | Command | What it does |
 |---|---|
-| `hermes max-messenger setup` | Builds the sidecar venv from the lock file. Run again after Hermes moves to another Python (`setup_stale`). |
+| `hermes max-messenger setup` | Builds the sidecar venv from the lock file. Run again after Hermes moves to another Python, and after an [update](#update) (`setup_stale`). |
 | `hermes max-messenger login` | QR sign-in. The sidecar must be stopped. |
 | `hermes max-messenger logout` | Ends the MAX session and deletes it from this machine. |
-| `hermes max-messenger start` / `stop` | Starts or stops the sidecar. With the systemd unit, use `systemctl --user` instead. |
+| `hermes max-messenger start` / `stop` | Starts or stops the sidecar. With the systemd unit, use `systemctl --user` instead. `start` exits with 0 only when MAX is connected, also when the sidecar was running already. |
 | `hermes max-messenger status` | Setup, sidecar state, account id, a hint for the next step. |
-| `hermes max-messenger reconnect` | After the sidecar gave up reconnecting (`disconnected`). |
+| `hermes max-messenger reconnect` | Reconnect now, not with the next attempt: while MAX does not answer (`disconnected`) the sidecar tries every 10 minutes. |
 | `hermes max-messenger voice-summary` | Run by the sidecar for the bridge, not by people. |
 
 The sidecar only restores a saved session. If MAX ends it, the state is `auth_required`, and
-nothing asks for a code or a QR on its own.
+nothing asks for a code or a QR on its own. `login` never replaces a saved session, not even one MAX no longer
+takes, so to sign in again run `stop → logout → login → start`.
 
 ## Disclosure
 - **Unofficial client.** PyMax presents itself as the MAX web client and sends device

@@ -3,7 +3,8 @@
 A draft lives only in the memory of this sidecar process, bound to the Hermes session that made it
 and to the current connection generation; a restart or a reconnect leaves nothing that can be sent.
 It keeps the original text: PyMax formats markdown inside `send_message`, so the text is handed
-over as the person saw it; `canonical(text)` (PyMax `format_markdown`) is kept for the check.
+over as the person saw it; `canonical(text)` (PyMax `format_markdown`) is kept for the check. What a person
+wrote in a bridge topic goes literally instead (`deliver(literal=True)`): nothing in it is markup.
 
 Order of a send (`deliver`, shared with bridge replies): journal `started` (on disk) →
 `send_message` → journal `sent` with the MAX id → read the message back → `sent_verified` when
@@ -30,6 +31,8 @@ from .read import all_attaches, forwarded_of
 
 logger = logging.getLogger("max_messenger.sidecar.send")
 
+TIMEOUT = 8.0                # one operation of MAX: finding a chat, a send with its check
+FORWARD_WORST = 2 * TIMEOUT  # a forward reads its source again first
 DRAFT_TTL = 600
 WARN_WINDOW = 24 * 3600
 QUOTE_CHARS = 120
@@ -41,10 +44,10 @@ STORY_REASONS = {  # why a story was not published (0.9.0): not a refusal of MAX
     "file_failed": "The picture could not be read or MAX did not take it; nothing was published.",
 }
 HINTS = {
-    "auth_required": "The MAX session needs a person to sign in again in a terminal "
-                     "(`hermes max-messenger login`). Tell the user; do not retry.",
-    "disconnected": "The sidecar gave up reconnecting to MAX. The user can run "
-                    "`hermes max-messenger reconnect`.",
+    "auth_required": "The MAX session needs a person to sign in again in a terminal: `hermes max-messenger stop`, "
+                     "`logout`, `login`, `start`, in this order. Tell the user; do not retry.",
+    "disconnected": "MAX has not answered for a while; the sidecar tries again every 10 minutes. The user can run "
+                    "`hermes max-messenger reconnect` to try now.",
     "reconnecting": "The sidecar is reconnecting to MAX. Try again in a minute.",
     "starting": "The sidecar is connecting to MAX. Try again in a few seconds.",
     "max_timeout": "MAX did not answer in time. Try again later.",
@@ -118,7 +121,8 @@ ATTACH_TYPES = {"photo": "PHOTO", "document": "FILE", "audio": "FILE", "video": 
 
 
 async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, account_id, timeout,
-                  fields, track=lambda state, message_id: None, label=None, attachment=None, forward=None):
+                  fields, track=lambda state, message_id: None, label=None, attachment=None, forward=None,
+                  literal=False):
     """Send one message at most once and check it; the final state and the MAX message id.
 
     Used by agent sends (`Sender`) and bridge replies. Every state is on disk before the next step;
@@ -127,6 +131,7 @@ async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, 
     send; MAX not taking it means not sent (`NotUploaded`), and the send is checked only when the
     message read back has an attachment of that kind.
     `forward` (0.8.0): `(source chat, source message)`: the message is forwarded instead of a text sent.
+    `literal`: the text goes character for character, without markdown (`canonical` is then `(text, [])`).
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -143,10 +148,11 @@ async def deliver(adapter, journal, key, *, chat_id, text, reply_to, canonical, 
         if forward is not None:
             sent = await asyncio.wait_for(adapter.forward_message(chat_id, forward[1], forward[0]), timeout=timeout)
         elif attachment is None:
-            sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to), timeout=timeout)
-        else:
-            sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to, attachment=attachment),
+            sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to, literal=literal),
                                           timeout=timeout)
+        else:
+            sent = await asyncio.wait_for(adapter.send_message(chat_id, text, reply_to, attachment=attachment,
+                                                               literal=literal), timeout=timeout)
     except NotUploaded:
         return step("failed_before_send", reason="file_failed")
     except NotSent:
@@ -245,7 +251,7 @@ class _Draft:
 
 
 class Sender:
-    def __init__(self, conn, journal, *, clock=time.time, timeout=8.0, ttl=DRAFT_TTL, stories=None):
+    def __init__(self, conn, journal, *, clock=time.time, timeout=TIMEOUT, ttl=DRAFT_TTL, stories=None):
         self._conn = conn
         self._stories = stories
         self._journal = journal

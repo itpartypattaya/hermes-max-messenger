@@ -24,6 +24,8 @@ MAX is a fake adapter shaped like `model_dump()` of PyMax 2.5.0 objects (live me
 """
 import asyncio
 import json
+import re
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -442,6 +444,223 @@ class DeliveryTest(BridgeCase):
         self.go(self.bridge.on_ready())
         self.go(self.bridge.idle())
         self.assertEqual(len(self.wire.posts), 1, self.texts())
+
+
+class MissedTest(BridgeCase):
+    """What MAX did not give at once, or a live message ran ahead of, is still posted, and nothing twice."""
+
+    def later(self):
+        """Let the bridge ask MAX again (its pauses pass at once here), then finish posting."""
+        for _ in range(60):
+            self.go(asyncio.sleep(0))
+        self.go(self.bridge.idle())
+
+    def reconnect(self):
+        self.go(self.bridge.on_ready())
+        self.go(self.bridge.idle())
+
+    def posted(self):
+        return [t.split("\n")[-1] for t in self.texts() if "пропуск" not in t]
+
+    def fail_once(self, name, error=TimeoutError()):
+        """The next call of a MAX method fails; what it is asked later it answers."""
+        real = getattr(self.max, name)
+
+        async def broken(*args, **kwargs):
+            setattr(self.max, name, real)
+            if isinstance(error, Exception):
+                raise error
+            return error
+        setattr(self.max, name, broken)
+
+    def gap(self):
+        self.configure()
+        self.incoming(msg(1, DM, PEER, "до разрыва", t=T0 + 1))
+        self.max.add(msg(2, DM, PEER, "в разрыве", t=T0 + 2))
+
+    def test_a_chat_or_a_list_max_did_not_give_is_asked_for_again_and_a_newer_message_does_not_hide_the_gap(self):
+        for name in ("fetch_history", "fetch_chats"):
+            with self.subTest(name=name):
+                self.wire.posts.clear()
+                self.gap()
+                self.fail_once(name)
+                self.go(self.bridge.on_ready())
+                self.incoming(msg(3, DM, PEER, "после", t=T0 + 3))
+                self.later()
+                self.assertEqual(sorted(self.posted()), ["в разрыве", "до разрыва", "после"])
+                self.tearDown()
+                self.setUp()
+
+    def test_a_gap_not_read_before_a_restart_is_read_after_it(self):
+        self.gap()
+
+        async def broken(*args, **kwargs):
+            raise TimeoutError()
+        real, self.max.fetch_history = self.max.fetch_history, broken
+        self.go(self.bridge.on_ready())
+        self.incoming(msg(3, DM, PEER, "после", t=T0 + 3))
+        self.restart()
+        self.max.fetch_history = real
+        self.configure()
+        self.assertEqual(self.posted(), ["до разрыва", "после", "в разрыве"])
+
+    def test_max_that_keeps_failing_is_asked_with_growing_pauses(self):
+        self.gap()
+
+        async def broken(*args, **kwargs):
+            raise TimeoutError()
+        self.max.fetch_history = broken
+        self.clock.slept.clear()
+        self.go(self.bridge.on_ready())
+        self.later()
+        self.assertEqual(self.clock.slept[:7], [30, 60, 120, 240, 480, 600, 600])
+
+    def test_a_live_message_that_comes_while_the_gap_is_read_does_not_hide_it(self):
+        self.gap()
+        real, reading, release = self.max.fetch_chats, asyncio.Event(), asyncio.Event()
+
+        async def slow(marker=None):
+            chats = [dict(c) for c in await real(marker)]
+            reading.set()
+            await release.wait()
+            return chats
+        self.max.fetch_chats = slow
+
+        async def scenario():
+            ready = asyncio.ensure_future(self.bridge.on_ready())
+            await reading.wait()
+            live = msg(3, DM, PEER, "живое", t=T0 + 3)
+            self.max.add(live)
+            await self.bridge.on_message(dict(live))
+            await self.bridge.idle()
+            release.set()
+            await ready
+            await self.bridge.idle()
+        self.go(scenario())
+        self.assertEqual(self.posted(), ["до разрыва", "живое", "в разрыве"])
+
+    def test_a_live_message_whose_chat_max_did_not_give_is_posted_later(self):
+        for refusal in (TimeoutError(), None):  # no answer; MAX refused
+            with self.subTest(refusal=refusal):
+                self.configure()
+                self.fail_once("chat", refusal)
+                self.incoming(msg(1, GROUP, OTHER, "первое", t=T0 + 1))
+                self.incoming(msg(2, GROUP, OTHER, "второе", t=T0 + 2))
+                self.later()
+                self.assertEqual(sorted(self.posted()), ["второе", "первое"])
+                self.tearDown()
+                self.setUp()
+
+    def test_a_message_the_bridge_cannot_make_a_post_of_does_not_hold_up_the_rest_of_the_gap(self):
+        self.gap()
+        self.max.add(msg(3, GROUP, OTHER, "в группе", t=T0 + 3))
+        broken = self.max.history[DM][-1]
+        broken["text"] = 7  # not a text
+        self.reconnect()
+        self.later()  # it is tried again and again
+        self.assertEqual(self.posted(), ["до разрыва", "в группе"])
+        self.assertEqual(sum("пропуск" in t for t in self.texts()), 1, "no note for a message that is not posted")
+
+    def test_old_messages_never_come_back_however_long_the_bridge_runs(self):
+        self.configure()
+        self.incoming(msg(1, DM, PEER, "старое", t=T0 + 1), msg(2, GROUP, OTHER, "старое в группе", t=T0 + 2))
+        for days in (91, 200):  # what was handled is forgotten after 90 days
+            self.clock.t = T0 + days * 24 * 3600
+            self.restart()
+            self.configure()
+            self.reconnect()
+            self.assertEqual(self.posted(), ["старое", "старое в группе"], days)
+        self.max.add(msg(3, DM, PEER, "новое", t=self.clock.t + 1))
+        self.reconnect()
+        self.assertEqual(self.posted(), ["старое", "старое в группе", "новое"])
+
+    def test_a_chat_read_once_with_nothing_left_is_not_read_again(self):
+        self.gap()
+        self.reconnect()
+        self.reconnect()  # finds everything handled
+        self.max.calls.clear()
+        self.reconnect()
+        self.assertEqual([c for c in self.max.calls if c[0] == "fetch_history"], [])
+
+    def test_a_bridge_db_of_0_10_1_opens_and_brings_nothing_old_back(self):
+        self.go(self.bridge.close())
+        for path in self.db.parent.iterdir():
+            path.unlink()
+        db = sqlite3.connect(str(self.db))
+        db.execute("CREATE TABLE seen (max_chat_id INTEGER NOT NULL, max_message_id INTEGER NOT NULL, time_ms INTEGER "
+                   "NOT NULL, tg_chat_id INTEGER, tg_message_id INTEGER, created REAL NOT NULL, max_sender_id INTEGER, "
+                   "post_kind TEXT, PRIMARY KEY (max_chat_id, max_message_id))")
+        db.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.executemany("INSERT INTO state VALUES (?, ?)", [("enabled", "1"), ("target", f"{TG_CHAT}:{TG_THREAD}"),
+                                                           ("enabled_at", str(ms(T0 - 200 * 24 * 3600)))])
+        # message 2 was handled; 1 never was (lost weeks ago by the old version): it is no news any more
+        db.execute("INSERT INTO seen VALUES (?, 2, ?, ?, 7001, ?, ?, 'text')",
+                   (DM, ms(T0 - 100), TG_CHAT, T0 - 100, PEER))
+        db.commit()
+        db.close()
+        self.max.add(msg(1, DM, PEER, "потерянное давно", t=T0 - 20 * 24 * 3600))
+        self.max.add(msg(2, DM, PEER, "уже было", t=T0 - 100))
+        self.max.add(msg(3, DM, PEER, "за время обновления", t=T0 - 50))
+        self.bridge = self.make_bridge()
+        self.configure()
+        self.reconnect()
+        self.assertEqual(self.posted(), ["за время обновления"])
+
+
+class MaxAwayTest(BridgeCase):
+    """MAX gone for long: the person hears it once, with the command that helps."""
+
+    def state(self, state):
+        self.bridge._conn.state = state
+
+    def down(self, state):
+        self.state(state)
+        self.go(self.bridge.on_down())
+        self.go(self.bridge.idle())
+
+    def commands(self, text):
+        return re.findall(r"hermes max-messenger (\w+)", text)
+
+    def test_it_is_said_once_in_the_topic_with_the_command(self):
+        self.configure()
+        self.down("disconnected")
+        self.assertEqual([(p["chat_id"], p["thread_id"]) for p in self.wire.posts], [(TG_CHAT, TG_THREAD)])
+        self.assertEqual(self.commands(self.texts()[0]), ["reconnect"])
+        self.assertIsNotNone(self.bridge.links.sender_of(TG_CHAT, self.wire.posts[0]["message_id"]),
+                             "a post of the bridge: a reply to it is not for the model")
+        self.down("disconnected")  # the next rare attempt failed too
+        self.configure()
+        self.restart()
+        self.state("disconnected")
+        self.configure()
+        self.assertEqual(len(self.wire.posts), 1, self.texts())
+
+    def test_a_new_outage_is_said_again_and_a_needed_sign_in_with_the_whole_chain(self):
+        self.configure()
+        self.down("disconnected")
+        self.state("ready")
+        self.go(self.bridge.on_ready())
+        self.down("disconnected")
+        self.assertEqual(len(self.wire.posts), 2)
+        self.down("auth_required")
+        self.assertEqual(self.commands(self.texts()[-1]), ["stop", "logout", "login", "start"])
+
+    def test_what_telegram_did_not_take_or_had_no_token_for_is_said_with_the_next_settings(self):
+        self.down("disconnected")  # the sidecar has no token yet
+        self.assertEqual(self.wire.posts, [])
+        self.wire.errors = [contract.TelegramError(None)]
+        self.configure()
+        self.assertEqual(self.wire.posts, [])
+        self.configure()
+        self.assertEqual(len(self.wire.posts), 1)
+
+    def test_nothing_is_said_when_max_is_back_or_the_bridge_is_off(self):
+        self.down("disconnected")
+        self.state("ready")
+        self.configure()
+        self.configure(enabled=False)
+        self.down("disconnected")
+        self.assertEqual(self.wire.posts, [])
 
 
 class TokenTest(BridgeCase):

@@ -6,7 +6,11 @@ What a user relies on:
   "not set up", never a half-built venv that looks ready;
 - `login` and `logout` happen only in a person's terminal and never while the sidecar runs;
 - after `start` the sidecar runs on its own (it outlives the command) and every Hermes process sees
-  it without a Hermes restart; `stop` stops it and removes its socket; starting twice is harmless;
+  it without a Hermes restart; `stop` stops it and removes its socket; starting twice is harmless, and the
+  second `start` answers like the first: the exit code says whether MAX is connected;
+- an update of the plugin that needs other libraries is noticed (`setup_stale`); a venv made before the plugin
+  kept track of that works on, with a hint;
+- `setup` never takes the venv away from under a sidecar that is still stopping;
 - `status` and `reconnect` say what state the sidecar is in and what to do next.
 """
 import argparse
@@ -21,7 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _helpers import POSIX, ROOT, plugin_module
+from _helpers import POSIX, ROOT, plugin_module, sidecar_module
 
 cli = plugin_module("cli")
 client = plugin_module("client")
@@ -117,6 +121,8 @@ class CommandsWithoutProcessesTest(unittest.TestCase):
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
         record = json.loads((self.data_dir / client.SETUP_FILE).read_text(encoding="utf-8"))
         self.assertEqual(record["python"], client.current_python())
+        self.assertEqual(client.setup_state(self.data_dir),
+                         {"status": "ok", "venv_python": Path(record["venv_python"])}, "nothing to hint at")
         self.assertEqual(client.probe(self.data_dir)["status"], "sidecar_down", "set up, not started")
 
     def test_a_failed_setup_leaves_not_set_up_even_over_a_good_one(self):
@@ -126,6 +132,51 @@ class CommandsWithoutProcessesTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(client.probe(self.data_dir)["status"], "not_set_up")
         self.assertIn("setup", printed)
+
+    def test_an_update_that_changes_the_lock_file_asks_for_setup_again(self):
+        run_cli(["setup", "--yes"], self.data_dir, run=FakePip(), isatty=lambda: False)
+        updated = Path(self.tmp.name) / "requirements.lock"
+        updated.write_bytes(client.LOCK_FILE.read_bytes() + b"another==1.0 --hash=sha256:00\n")
+        with mock.patch.object(client, "LOCK_FILE", updated):
+            self.assertEqual(client.probe(self.data_dir)["status"], "setup_stale")
+            with mock.patch.object(subprocess, "Popen", _no_spawn):
+                code, printed = run_cli(["start"], self.data_dir)
+        self.assertNotEqual(code, 0)
+        self.assertIn("`setup`", printed)
+
+    def test_a_venv_of_an_older_version_works_on_and_says_it_may_be_out_of_date(self):
+        write_setup(self.data_dir, sys.executable)  # 0.10.1 kept no sum of the lock file
+        self.assertEqual(client.probe(self.data_dir)["status"], "sidecar_down", "set up, not started")
+        status = json.loads(run_cli(["status"], self.data_dir)[1])
+        self.assertEqual(status["setup"], "ok")
+        with mock.patch.object(client, "call", lambda *a, **k: {"ok": True, "status": "ready", "pid": 7}):
+            self.assertIn("`setup`", json.loads(run_cli(["status"], self.data_dir)[1])["hint"])
+
+    def test_setup_leaves_the_venv_alone_while_a_stopping_sidecar_holds_the_lock(self):
+        # a sidecar that stops closes its socket first and its connection to MAX seconds later
+        run_cli(["setup", "--yes"], self.data_dir, run=FakePip(), isatty=lambda: False)
+        venv_python = Path(json.loads((self.data_dir / client.SETUP_FILE).read_text(encoding="utf-8"))["venv_python"])
+        pip = FakePip()
+        with sidecar_module("lifecycle").hold_lock(self.data_dir):
+            code, printed = run_cli(["setup", "--yes"], self.data_dir, run=pip, isatty=lambda: False)
+        self.assertNotEqual(code, 0)
+        self.assertIn("setup", printed)
+        self.assertEqual(pip.calls, [])
+        self.assertTrue(venv_python.exists())
+        self.assertEqual(client.setup_state(self.data_dir)["status"], "ok")
+        self.assertEqual(run_cli(["setup", "--yes"], self.data_dir, run=pip, isatty=lambda: False)[0], 0,
+                         "once it has stopped, the same command works")
+
+    def test_a_second_start_answers_like_the_first(self):
+        write_setup(self.data_dir, sys.executable)
+        for state, code in (("ready", 0), ("auth_required", 1), ("disconnected", 1)):
+            def call(data_dir, op, args, timeout, state=state):
+                return {"ok": True, "status": "pong" if op == "ping" else state, "pid": 77}
+            with mock.patch.object(client, "call", call), mock.patch.object(subprocess, "Popen", _no_spawn):
+                got, printed = run_cli(["start"], self.data_dir)
+            self.assertEqual(got, code, state)
+            self.assertIn("already running (pid 77)", printed)
+            self.assertIn(state, printed)
 
     def test_login_needs_a_persons_terminal(self):
         write_setup(self.data_dir, sys.executable)
@@ -172,8 +223,9 @@ class SidecarProcessTest(unittest.TestCase):
                             "its own session: closing the terminal of `start` does not kill it")
         self.assertEqual(json.loads(run_cli(["status"], self.data_dir)[1])["sidecar"]["state"], "auth_required")
 
+        first = code
         code, printed = run_cli(["start"], self.data_dir)
-        self.assertEqual(code, 0)
+        self.assertEqual((code, first), (1, 1), "running, but MAX is not connected")
         self.assertIn("already running", printed)
         self.assertEqual(self.sidecar_state()["pid"], state["pid"])
 

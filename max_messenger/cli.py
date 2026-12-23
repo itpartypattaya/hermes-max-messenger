@@ -18,7 +18,7 @@ from . import client
 from ..sidecar import files
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
-LOCK_FILE = PLUGIN_DIR / "sidecar" / "requirements.lock"
+LOCK_FILE = client.LOCK_FILE
 PYPI = "https://pypi.org/simple"
 # The sidecar and its tools get these variables only: no tokens, no proxies, no pip configuration.
 ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR")
@@ -33,13 +33,15 @@ COMMANDS = {
     "start": "Start the sidecar.",
     "stop": "Stop the sidecar.",
     "status": "Show whether the sidecar is set up and running.",
-    "reconnect": "Reconnect after the sidecar gave up reconnecting on its own.",
+    "reconnect": "Reconnect to MAX now, not with the next attempt (every 10 minutes while MAX does not answer).",
     "voice-summary": "Two lines about a voice file for the bridge (the sidecar runs it, not people).",
 }
 NEXT = {
-    "auth_required": "Nobody is signed in (or MAX ended the session). Run `hermes max-messenger stop`, "
-                     "then `hermes max-messenger login`, then `hermes max-messenger start`.",
-    "disconnected": "The sidecar gave up reconnecting. Run `hermes max-messenger reconnect`.",
+    "auth_required": "Nobody is signed in, or MAX ended the session. Run `hermes max-messenger stop`, then "
+                     "`hermes max-messenger logout` (it removes the old session, if there is one), then "
+                     "`hermes max-messenger login`, then `hermes max-messenger start`.",
+    "disconnected": "MAX does not answer; the sidecar tries again every 10 minutes. To try now, run "
+                    "`hermes max-messenger reconnect`.",
 }
 STOP_FIRST = "The sidecar is running. Run `hermes max-messenger stop` first."
 
@@ -128,7 +130,7 @@ def _status(data_dir: Path) -> int:
         if resp.get("ok"):
             out["sidecar"].update(pid=resp.get("pid"), generation=resp.get("generation"),
                                   account_id=resp.get("account_id"), since=_iso(resp.get("since")))
-        hint = NEXT.get(state) or resp.get("hint")
+        hint = NEXT.get(state) or resp.get("hint") or setup.get("hint")
         if hint:
             out["hint"] = hint
     print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -136,6 +138,7 @@ def _status(data_dir: Path) -> int:
 
 
 def _setup(data_dir: Path, yes: bool, *, run, isatty, ask) -> int:
+    from ..sidecar import lifecycle  # flock: linux and macos only
     reason = _not_stopped(data_dir)
     if reason:
         print(reason)
@@ -147,6 +150,17 @@ def _setup(data_dir: Path, yes: bool, *, run, isatty, ask) -> int:
         print("Setup cancelled; nothing was downloaded.")
         return 2
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        # No socket does not mean no sidecar: one that is stopping closes the socket first and works on for seconds.
+        with lifecycle.hold_lock(data_dir):
+            return _build(data_dir, run)
+    except lifecycle.Busy:
+        print("The sidecar is still stopping, or another command of max-messenger is running. Nothing was changed; "
+              "run `hermes max-messenger setup` again in a few seconds.")
+        return 1
+
+
+def _build(data_dir: Path, run) -> int:
     # From here until the end, the profile is "not set up": an interrupted setup never looks ready.
     (data_dir / client.SETUP_FILE).unlink(missing_ok=True)
     venv = data_dir / "venv"
@@ -164,7 +178,8 @@ def _setup(data_dir: Path, yes: bool, *, run, isatty, ask) -> int:
         print("Installing from the lock file failed. Run `hermes max-messenger setup` again.")
         return 1
     files.write_private_json(data_dir / client.SETUP_FILE,
-                             {"python": client.current_python(), "venv_python": str(venv_python)})
+                             {"python": client.current_python(), "venv_python": str(venv_python),
+                              "lock": client.lock_sum(LOCK_FILE)})
     print("Set up. Next: `hermes max-messenger login` (once), then `hermes max-messenger start`.")
     return 0
 
@@ -215,21 +230,22 @@ def _start(data_dir: Path) -> int:
     if venv_python is None:
         return 1
     resp = _ping(data_dir)
-    if resp.get("status") == "pong":
+    log_path = data_dir / "sidecar.log"
+    if resp.get("status") == "pong":  # nothing to start; the exit code still says whether MAX is connected
         print(f"The sidecar is already running (pid {resp['pid']}).")
-        return 0
-    if resp.get("status") != "sidecar_down":
+        proc = None
+    elif resp.get("status") != "sidecar_down":
         print(resp.get("hint") or resp.get("status"))
         return 1
-    log_path = data_dir / "sidecar.log"
-    fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    os.chmod(log_path, 0o600)
-    try:
-        proc = subprocess.Popen([str(venv_python), "-m", "sidecar.main", str(data_dir)], cwd=PLUGIN_DIR,
-                                stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, env=_env(),
-                                start_new_session=True)
-    finally:
-        os.close(fd)
+    else:
+        fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        os.chmod(log_path, 0o600)
+        try:
+            proc = subprocess.Popen([str(venv_python), "-m", "sidecar.main", str(data_dir)], cwd=PLUGIN_DIR,
+                                    stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, env=_env(),
+                                    start_new_session=True)
+        finally:
+            os.close(fd)
     deadline = time.monotonic() + START_WAIT
     while time.monotonic() < deadline:
         state = client.call(data_dir, "status", {}, timeout=1)
@@ -239,7 +255,7 @@ def _start(data_dir: Path) -> int:
                 return 0
             print(NEXT[state["status"]])
             return 1
-        code = proc.poll()
+        code = proc.poll() if proc is not None else None
         if code is not None and _ping(data_dir).get("status") != "pong":
             print(f"The sidecar exited with code {code}. See {log_path}.")
             return 1
