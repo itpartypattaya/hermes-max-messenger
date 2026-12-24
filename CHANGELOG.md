@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — the open review comments of 0.4.1–0.10.0
+## 0.11.0 (2026-12-24) — no messages lost after a gap, a bridge that reconnects by itself
 Bridge, messages that could land where they should not:
 - `chat_id` of the bridge changed while messages waited: they went to the new chat, and a post on its way could
   leave a link there. What waits (and an answer naming a person) is now dropped, the post on its way is
