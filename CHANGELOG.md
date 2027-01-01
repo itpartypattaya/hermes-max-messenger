@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.1 (2027-01-01) — clearer refusals, logs that do not grow for ever, CI that runs every test
 - Direct chat, no `bridge.db` or no `topics` in it (the sidecar never ran on this machine): the bot said "try again in
   a minute", which never helped. Now it names the commands that start the sidecar and, with the bridge off, the other
   way out: `bridge.chat_id` taken out of the settings. Such a message still never reaches the model.
