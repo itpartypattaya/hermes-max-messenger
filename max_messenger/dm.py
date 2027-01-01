@@ -47,6 +47,11 @@ DELETE_UNKNOWN = ("⚠️ Неизвестно, принял ли мост «!у
                   "прежде чем повторять.")
 
 UNAVAILABLE = "❌ Сообщение не обработано: служебная база недоступна. Повторите через минуту."
+NO_TOPICS = ("❌ Сообщение не обработано: в папке плагина нет базы моста в MAX, и не видно, какие ветки этого чата — его. "
+             "База появится, когда мост запустится. Команды в терминале на машине Hermes, по очереди:\n"
+             "hermes max-messenger stop\nhermes max-messenger start")
+NO_TOPICS_OFF = NO_TOPICS + ("\nМост в настройках выключен, но в bridge.chat_id указан этот чат. Если веток моста здесь "
+                             "никогда не было, вместо запуска можно убрать bridge.chat_id.")
 DISABLED = "❌ Мост в MAX выключен, сообщение не ушло."
 REPLACED = "❌ Эта ветка заменена новой: пишите собеседнику в новой ветке. Отсюда в MAX ничего не ушло."
 QUOTED_MAX = "ℹ️ Это ответ на сообщение из MAX — ассистент его не получил. Отвечайте человеку в его ветке."
@@ -165,7 +170,10 @@ def handle(event, bridge, *, data_dir, call, notify, sync, log, defer):
             if thread is None and reply_to is None:
                 return None
             if thread is not None:
-                notify(bridge, _number(getattr(event, "message_id", None)), UNAVAILABLE, thread)
+                text = UNAVAILABLE
+                if str(exc) in ("missing", "no_topics"):  # waiting does not help: a start of the sidecar makes them
+                    text = NO_TOPICS if bridge["enabled"] else NO_TOPICS_OFF
+                notify(bridge, _number(getattr(event, "message_id", None)), text, thread)
             return SKIP
         topic, quote_info, quote_chat = found["topic"], found["quote"], found.get("quote_topic_chat")
         message_id = _number(getattr(event, "message_id", None))

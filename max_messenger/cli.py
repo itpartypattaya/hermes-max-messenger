@@ -238,6 +238,7 @@ def _start(data_dir: Path) -> int:
         print(resp.get("hint") or resp.get("status"))
         return 1
     else:
+        files.rotate(log_path)
         fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         os.chmod(log_path, 0o600)
         try:

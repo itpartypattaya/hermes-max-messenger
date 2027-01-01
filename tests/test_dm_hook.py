@@ -220,6 +220,29 @@ class UnreadableDatabaseTest(DmCase):
         db.close()
         self.check_closed()
 
+    def test_without_the_topics_of_the_bridge_the_person_is_told_to_start_it(self):
+        """A minute later nothing is different: only a start of the sidecar makes `bridge.db` and its `topics`."""
+        self.break_db(b"")  # a file without `topics`
+        self.hook()(event=event(thread_id=OWN_TOPIC))
+        self.db.unlink()    # the sidecar never ran here, or the data dir did not move to a new server
+        self.hook()(event=event(thread_id=OWN_TOPIC))
+        self.assertEqual(len(self.notices), 2)
+        for _, _, text in self.notices:
+            self.assertIn("hermes max-messenger start", text)
+            self.assertNotIn("через минуту", text)
+            self.assertNotIn("выключен", text, "the bridge is on")
+
+    def test_with_the_bridge_off_and_no_database_the_person_hears_both_ways_out(self):
+        self.break_db(b"")
+        self.db.unlink()
+        hook = self.hook(config(enabled=False))
+        self.assertEqual(hook(event=event(thread_id=OWN_TOPIC))["action"], "skip", "still kept from the model")
+        text = self.notices[0][2]
+        for part in ("выключен", "hermes max-messenger start", "bridge.chat_id"):
+            self.assertIn(part, text)
+        links_mod.Links(self.db).close()  # what a start of the sidecar does, whatever `enabled` says
+        self.assertIsNone(hook(event=event(thread_id=OWN_TOPIC)), "the advice works: the topic is the person's again")
+
     def test_a_locked_database_closes_every_topic(self):
         self.break_db(b"")
         db = sqlite3.connect(str(self.db), isolation_level=None)  # a rollback journal: a writer locks readers out
@@ -228,6 +251,7 @@ class UnreadableDatabaseTest(DmCase):
         db.execute("BEGIN EXCLUSIVE")
         try:
             self.check_closed()
+            self.assertTrue(all("через минуту" in n[2] for n in self.notices), "a lock passes by itself")
         finally:
             db.execute("ROLLBACK")
             db.close()

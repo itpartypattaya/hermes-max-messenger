@@ -264,7 +264,9 @@ class SendTest(Base):
     def test_a_draft_of_an_earlier_connection_is_not_sent(self):
         draft_id = self.prepare()["draft_id"]
         self.conn.state = "reconnecting"
-        self.assertEqual(self.send(draft_id)["status"], "reconnecting")
+        refused = self.send(draft_id)
+        self.assertEqual((refused["ok"], refused["status"]), (False, "reconnecting"))
+        self.assertIn("nothing was sent", refused["hint"])
         self.conn.state, self.conn.generation = "ready", 2
         self.assertEqual(self.send(draft_id)["status"], "draft_stale")
         self.assertEqual(self.max.sent, [])

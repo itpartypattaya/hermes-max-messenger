@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+- Direct chat, no `bridge.db` or no `topics` in it (the sidecar never ran on this machine): the bot said "try again in
+  a minute", which never helped. Now it names the commands that start the sidecar and, with the bridge off, the other
+  way out: `bridge.chat_id` taken out of the settings. Such a message still never reaches the model.
+- After the MAX connection dropped, the tools answered `{"ok": false, "status": "ready"}` for up to 10 s, while the old
+  connection was closing. Now it is `reconnecting` at once; a refused draft or send says that nothing was sent.
+- `probe.log` and the `sidecar.log` of `start` no longer grow without end: past 5 MB a log becomes `<name>.1` (in place of
+  the one before it) and a new one begins. `sidecar.log` is checked at `start` only. The journal of sends is not cut.
+- CI runs the whole suite a second time with the pinned PyMax and aiohttp and a real ffmpeg, and fails when a test is
+  skipped there: 17 tests, among them those of what the plugin changes inside PyMax, were skipped on every machine.
+
 ## 0.11.0 (2026-12-24) — no messages lost after a gap, a bridge that reconnects by itself
 Bridge, messages that could land where they should not:
 - `chat_id` of the bridge changed while messages waited: they went to the new chat, and a post on its way could

@@ -9,7 +9,7 @@ What a person relies on:
   posts nothing more for it.
 
 aiohttp comes only with the sidecar venv, so these run there (`<venv>/bin/python -m unittest`) and are
-skipped where it is missing (the stdlib-only CI). The HTTP session is a stand-in that raises aiohttp's
+skipped where it is missing (the first, stdlib-only run of CI). The HTTP session is a stand-in that raises aiohttp's
 own exceptions or keeps the form it was given; the form is then serialised by aiohttp itself.
 """
 import asyncio
