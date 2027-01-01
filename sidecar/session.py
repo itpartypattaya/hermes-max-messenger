@@ -98,6 +98,7 @@ class Connection:
         if adapter is not self._adapter or self._state != "ready" or self._busy:
             return  # a late report from an old connection
         self._adapter = None
+        self._set("reconnecting")  # before the close, which may take 10 s: a refusal must not say "ready"
         await self._close_adapter(adapter)
         await self._connect_cycle(first_delay=True)
 

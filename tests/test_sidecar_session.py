@@ -20,6 +20,9 @@ from pathlib import Path
 from _helpers import sidecar_module
 
 session = sidecar_module("session")
+journal = sidecar_module("journal")
+read = sidecar_module("read")
+send = sidecar_module("send")
 contract = sidecar_module("contract")
 
 ACCOUNT = 1001
@@ -142,6 +145,27 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c.status()["generation"], 2)
         self.assertEqual(self.delays, [1.0, 2.0, 4.0])
         self.assertTrue(server.adapters[0].closed, "the old connection is closed before a new one")
+
+    async def test_while_the_old_connection_closes_the_tools_say_that_it_is_reconnecting(self):
+        # Closing a broken connection takes up to 10 s; "ready" with a refusal tells the agent nothing.
+        server, closing = FakeMax("ok", "ok"), asyncio.Event()
+        c = self.conn(server)
+        await c.start()
+        server.adapters[0].close = closing.wait
+        lost = asyncio.ensure_future(server.adapters[0].drop())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(server.connects, 1, "the old connection is still closing")
+        self.assertEqual(c.status()["state"], "reconnecting")
+        sender = send.Sender(c, journal.Journal(Path(self.tmp.name) / "journal.jsonl"))
+        draft = await sender.prepare({"session_key": "s", "chat_id": 11, "text": "привет"})
+        for answer in (await read.Reader(c).me({}), draft):
+            self.assertEqual((answer["ok"], answer["status"]), (False, "reconnecting"))
+            self.assertIn("reconnecting to MAX", answer["hint"])
+        self.assertIn("nothing was sent", draft["hint"])
+        closing.set()
+        await asyncio.wait_for(lost, 5)
+        self.assertEqual((c.status()["state"], c.status()["generation"]), ("ready", 2))
 
     async def test_every_new_connection_tells_the_bridge_to_catch_up_and_a_refused_one_does_not(self):
         # The bridge posts what came while the sidecar was not connected (plan step 9).

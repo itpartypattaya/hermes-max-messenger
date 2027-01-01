@@ -22,10 +22,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Tests (stdlib unittest, no network)
+      - name: Tests on the standard library alone (no PyMax, no network)
         run: python -m unittest discover -s tests -v
       - name: Setup from the lock file (PyPI, hashes), imports, and a wrong hash refused
-        run: python .github/scripts/setup_check.py "$(mktemp -d)"
+        run: python .github/scripts/setup_check.py "$RUNNER_TEMP/setup"
+      - name: ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+      - name: ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install --quiet ffmpeg
+      - name: All tests with the pinned PyMax, aiohttp and a real ffmpeg; a skipped one fails
+        run: '"$RUNNER_TEMP/setup/good/venv/bin/python" .github/scripts/full_tests.py'
 
   repo:
     runs-on: ubuntu-latest

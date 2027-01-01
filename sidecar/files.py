@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 
+LOG_LIMIT = 5 * 1024 * 1024
+
 
 def write_private_json(path, value) -> None:
     """Write JSON readable by the owner only, atomically: a crash leaves the old file or the new one."""
@@ -15,6 +17,13 @@ def write_private_json(path, value) -> None:
     finally:
         os.close(fd)
     os.replace(tmp, path)
+
+
+def rotate(path) -> None:
+    """A log past LOG_LIMIT becomes `<name>.1`, in place of the one before it; the next write begins a new file."""
+    path = Path(path)
+    if path.exists() and path.stat().st_size > LOG_LIMIT:
+        os.replace(path, path.with_name(path.name + ".1"))
 
 
 def clear_dir(path) -> None:

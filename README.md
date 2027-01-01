@@ -91,7 +91,10 @@ Read [Disclosure](#disclosure) and [Threat model](#threat-model). In short:
   journal of sends (`journal.jsonl`), the attachments the agent downloaded (`downloads/`, each
   deleted 24 hours after it was last asked for, at the next download or sidecar start) and story
   pictures (`stories/`, read-only; those older than 24 hours are removed at the next story draft or sidecar
-  start, so with neither one stays longer).
+  start, so with neither one stays longer). Two diagnostic logs are there too, `probe.log` (the plugin) and
+  `sidecar.log` (a sidecar run by `start`): one past 5 MB goes on in a new file and the old one is kept as
+  `<name>.1`, checked at each event for the first and at `start` for the second. `journal.jsonl` is never cut: it keeps
+  a message from being sent twice; it grows by about 0.8 KB with each message to MAX.
 - **ffmpeg** is run by the sidecar with fixed arguments: on its own copy of a story picture (0.9.0,
   60 s at most) and on a voice message for MAX (0.8.0, through stdin and stdout, 30 s at most).
   Without ffmpeg there are no stories and a voice goes to MAX as it came; everything else works.
@@ -261,6 +264,10 @@ bridge:
   message in a bridge topic whatever `enabled` says, a reply quoting a message from MAX wherever it
   is typed, and every topic of that direct chat when it cannot read `bridge.db`. The rest of the chat
   flows to the agent as usual.
+- **The agent is silent in every topic and the bot says there is no bridge database**: the sidecar has not run with
+  this plugin data dir yet (a new install, a server moved without `plugin-data`), so a bridge topic cannot be told
+  from your own. This holds with `enabled: false` too. Start the sidecar once (`hermes max-messenger start`; it
+  needs `setup`, not a sign-in), or, if this chat never had bridge topics, take `chat_id` out of the bridge settings.
 - **Self-healing.** A topic Telegram refuses (deleted, closed) is made again once. A chat whose topic
   cannot be made waits 10 minutes without holding the others (`max_status` counts them); three such
   chats in a row stop the bridge until new settings.
@@ -553,9 +560,12 @@ docs/                the diagrams of this README and their generator
 ```
 
 - **Tests:** `python -m unittest discover -s tests`. Some tests start real processes and sockets and
-  run on Linux and macOS only; on Windows they are skipped.
+  run on Linux and macOS only; on Windows they are skipped. Those that need PyMax, aiohttp or ffmpeg are skipped
+  where it is missing; with the libraries:
+  `uv run --no-project --with-requirements sidecar/requirements.lock python -m unittest discover -s tests`.
 - **CI** ([`tests.yml`](.github/workflows/tests.yml)): the tests on Linux and macOS with Python 3.11
-  and 3.14; a setup from the lock file from PyPI, imports, and a wrong hash refused; no binaries or
+  and 3.14, first on the standard library alone, then with the venv of the lock file and ffmpeg, where a skipped
+  test is a failure; a setup from the lock file from PyPI, imports, and a wrong hash refused; no binaries or
   bytecode in the tree; no data of the pilot install in the tree (a private list of strings in the
   `PILOT_DENYLIST` secret); the lock file is what its own header command produces.
 - **Regenerate the lock** (uv 0.13.8):

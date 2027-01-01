@@ -48,7 +48,7 @@ HINTS = {
                      "`logout`, `login`, `start`, in this order. Tell the user; do not retry.",
     "disconnected": "MAX has not answered for a while; the sidecar tries again every 10 minutes. The user can run "
                     "`hermes max-messenger reconnect` to try now.",
-    "reconnecting": "The sidecar is reconnecting to MAX. Try again in a minute.",
+    "reconnecting": "The sidecar is reconnecting to MAX; nothing was sent. Make a new draft in a minute.",
     "starting": "The sidecar is connecting to MAX. Try again in a few seconds.",
     "max_timeout": "MAX did not answer in time. Try again later.",
     "invalid_arguments": "Check the arguments: chat_id, reply_to, from_chat_id and message_id are integers "
